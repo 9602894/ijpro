@@ -100,7 +100,7 @@ typedef void *HWND; /* syntax-check stub on non-Windows */
 #define AUDIO_SAMPLE_RATE 48000
 #define AUDIO_CHANNELS 2
 #define AUDIO_BYTES_PER_SEC (AUDIO_SAMPLE_RATE * AUDIO_CHANNELS * 2) /* S16 */
-#define PACKET_QUEUE_MAX_BYTES (15 * 1024 * 1024) /* tvbox max-buffer-size */ /* max-buffer-size */
+#define PACKET_QUEUE_MAX_BYTES (64 * 1024 * 1024) /* infbuf=1 (ku9 profile) */ /* max-buffer-size */
 #define VIDEO_FRAME_QUEUE_MAX 24
 #define PREBUFFER_SECONDS 2.5   /* packet-buffering: initial cache target */
 #define REBUFFER_SECONDS 2.0    /* packet-buffering: resume threshold */
@@ -1922,6 +1922,16 @@ static void update_buffering(Player *p, Session *s)
     if (ahead < 0)
         return;
     if (p->buffering) {
+        /* packet-buffering=0 (ku9 profile): start as soon as frames
+         * exist, never pause again for cache; framedrop keeps sync. */
+        if (frame_queue_size(&s->frameq) > 0 || s->demux_eof) {
+            p->buffering = 0;
+            LOGI("buffering end (cache %.1fs)", ahead);
+            send_state(p);
+        }
+        return;
+    }
+    if (0) {
         double target = p->playback_started ? REBUFFER_SECONDS : PREBUFFER_SECONDS;
         /* ijk high-water-mark style: wait for real cache; only force
          * start after 10 s so a realtime-paced source cannot hang. */
@@ -1936,10 +1946,6 @@ static void update_buffering(Player *p, Session *s)
             LOGI("buffering end (cache %.1fs)", ahead);
             send_state(p);
         }
-    } else if (!s->demux_eof && ahead < 1.0 && frame_queue_size(&s->frameq) <= 2) {
-        p->buffering = 1;
-        LOGI("buffering start (cache %.1fs)", ahead);
-        send_state(p);
     }
 }
 
@@ -2033,7 +2039,7 @@ static void display_step(Player *p)
         }
         if (diff > 0.04)
             return; /* frame is early; wait */
-        if (diff < -0.12 && frame_queue_size(&s->frameq) > 1) {
+        if (diff < -0.04 && frame_queue_size(&s->frameq) > 1) { /* framedrop=5 */
             frame_queue_pop_head(&s->frameq); /* framedrop=1 */
             continue;
         }
