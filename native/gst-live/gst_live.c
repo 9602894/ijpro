@@ -66,7 +66,7 @@ int main(int argc,char**argv){
   WNDCLASSA wc={0}; wc.lpfnWndProc=WndProc; wc.hInstance=GetModuleHandleA(NULL);
   wc.lpszClassName="WinBoxGstLive"; wc.hbrBackground=(HBRUSH)GetStockObject(BLACK_BRUSH);
   RegisterClassA(&wc);
-  g_child=CreateWindowExA(WS_EX_NOACTIVATE,"WinBoxGstLive","",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,
+  g_child=CreateWindowExA(WS_EX_NOACTIVATE|WS_EX_TRANSPARENT,"WinBoxGstLive","",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,
     g_rect[0],g_rect[1],g_rect[2]>0?g_rect[2]:640,g_rect[3]>0?g_rect[3]:360,g_parent,NULL,wc.hInstance,NULL);
   char b[512]; snprintf(b,sizeof(b),"embedded child rect %d,%d %dx%d",g_rect[0],g_rect[1],g_rect[2],g_rect[3]); logmsg(b);
   CreateThread(NULL,0,pipe_thread,pipe_name,0,NULL);
