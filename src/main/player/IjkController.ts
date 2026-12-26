@@ -44,7 +44,7 @@ export class IjkController {
     if (override && existsSync(override)) {
       return { available: true, path: override, source: 'override', note: '使用自定义路径' };
     }
-    const bundled = join(resourcesDir(), 'gstlive', 'gst-live.exe');
+    const bundled = join(resourcesDir(), 'mflive', 'mf-live.exe');
     if (existsSync(bundled)) {
       return { available: true, path: bundled, source: 'bundled', note: '使用随包内置构建（安装目录内）' };
     }
@@ -52,7 +52,7 @@ export class IjkController {
       available: false,
       path: '',
       source: 'none',
-      note: '未找到 gst-live.exe：请先运行 native/gst-live/build.ps1',
+      note: '未找到 mf-live.exe：请先运行 native/mf-live/build.ps1',
     };
   }
 
@@ -69,7 +69,7 @@ export class IjkController {
       this.state = initialKernelState(true);
       if (opts.rect) this.send({ cmd: 'rect', x: opts.rect.x, y: opts.rect.y, w: opts.rect.w, h: opts.rect.h });
       this.send({ cmd: 'loadfile', url: String(opts.url || '') });
-      this.log.i(`gst: 换台复用进程（session=${session}）→ ${String(opts.url || '').slice(0, 120)}`);
+      this.log.i(`mf: 换台复用进程（session=${session}）→ ${String(opts.url || '').slice(0, 120)}`);
       return { session, path: this.status().path };
     }
     this.stop();
@@ -108,15 +108,15 @@ export class IjkController {
     const args = [`--wid=${hwnd}`, `--pipe=${pipe}`, `--volume=${Math.round(volume * 100)}`];
     if (opts.fit) args.push(`--fit=${opts.fit}`);
     if (opts.rect) args.push(`--rect=${Math.round(opts.rect.x)},${Math.round(opts.rect.y)},${Math.round(opts.rect.w)},${Math.round(opts.rect.h)}`);
-    this.log.i(`gst: 启动（session=${session}，${st.note}）→ ${url.slice(0, 120)}`);
-    const proc = spawn(st.path, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GST_PLUGIN_SYSTEM_PATH: join(resourcesDir(), 'gstlive', 'lib', 'gstreamer-1.0'), GST_REGISTRY_FORK: 'no', GST_REGISTRY: join(resourcesDir(), 'gstlive', 'registry.bin') } });
+    this.log.i(`mf: 启动（session=${session}，${st.note}）→ ${url.slice(0, 120)}`);
+    const proc = spawn(st.path, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     this.proc = proc;
     proc.on('error', (e) => {
-      this.log.w(`gst: 进程错误 ${e.message}`);
+      this.log.w(`mf: 进程错误 ${e.message}`);
       if (session === this.session) this.markExited();
     });
     proc.on('exit', (code) => {
-      this.log.i(`gst: 进程退出 code=${String(code)}`);
+      this.log.i(`mf: 进程退出 code=${String(code)}`);
       if (session === this.session) this.markExited();
     });
     // 内核 stderr 限流：解码警告可能每秒上百行，逐行同步写日志会堵死主进程（未响应）
@@ -129,12 +129,12 @@ export class IjkController {
         if (!s) continue;
         const now = Date.now();
         if (now - logWindowStart >= 1000) {
-          if (logDropped > 0) this.log.w(`gst: （省略 ${logDropped} 行内核日志）`);
+          if (logDropped > 0) this.log.w(`mf: （省略 ${logDropped} 行内核日志）`);
           logWindowStart = now; logCount = 0; logDropped = 0;
         }
         if (logCount >= 20) { logDropped++; continue; }
         logCount++;
-        this.log.w(`gst: ${s.slice(0, 200)}`);
+        this.log.w(`mf: ${s.slice(0, 200)}`);
       }
     };
     proc.stdout?.on('data', onOut);
