@@ -100,7 +100,7 @@ typedef void *HWND; /* syntax-check stub on non-Windows */
 #define AUDIO_BYTES_PER_SEC (AUDIO_SAMPLE_RATE * AUDIO_CHANNELS * 2) /* S16 */
 #define PACKET_QUEUE_MAX_BYTES (64 * 1024 * 1024) /* max-buffer-size */
 #define VIDEO_FRAME_QUEUE_MAX 24
-#define PREBUFFER_SECONDS 3.0   /* packet-buffering: initial cache target */
+#define PREBUFFER_SECONDS 1.5   /* packet-buffering: initial cache target */
 #define REBUFFER_SECONDS 2.0    /* packet-buffering: resume threshold */
 #define MAX_RECONNECT_FAILURES 6
 
@@ -447,6 +447,10 @@ typedef struct Player {
 
     /* SDL objects (main thread) */
     SDL_Window *window;
+#ifdef _WIN32
+    HWND parent_hwnd; /* host window (--wid), NULL in standalone mode */
+    HWND child_hwnd;  /* our WS_CHILD surface inside the host window */
+#endif
     SDL_Renderer *renderer;
     SDL_Texture *texture;
     int texture_w, texture_h;
@@ -541,7 +545,13 @@ static double cache_time(Player *p, Session *s)
         return -1;
     double cur = p->current_time >= 0 ? p->current_time : s->first_pts;
     double ahead = s->last_read_pts - cur;
-    return ahead > 0 ? ahead : 0;
+    if (ahead < 0)
+        ahead = 0;
+    /* Some sources have useless packet pts; queued duration is a floor. */
+    SDL_LockMutex(s->videoq.mutex);
+    double qdur = s->videoq.duration;
+    SDL_UnlockMutex(s->videoq.mutex);
+    return ahead > qdur ? ahead : qdur;
 }
 
 static int url_is_hls(const char *url)
@@ -935,7 +945,7 @@ static int session_open(Session *s)
     AVDictionary *opts = NULL;
     /* Live startup: probe less than VOD defaults (ijkplayer analyzeduration) */
     av_dict_set(&opts, "analyzeduration", "2000000", 0);
-    av_dict_set(&opts, "probesize", "1048576", 0);
+    av_dict_set(&opts, "probesize", "2097152", 0);
     av_dict_set(&opts, "rw_timeout", "15000000", 0); /* 15 s socket timeout */
     av_dict_set(&opts, "reconnect", "1", 0);
     av_dict_set(&opts, "reconnect_delay_max", "5", 0);
@@ -1006,9 +1016,14 @@ static int demux_thread(void *arg)
     if (session_open(s) < 0) {
         s->open_failed = 1;
         s->demux_eof = 1;
+        /* Surface the reason now instead of spinning on "buffering"
+         * through minutes of silent reconnect backoff. */
+        set_error(p, s->open_error[0] ? s->open_error : "open failed");
+        send_state(p);
         return -1;
     }
     p->loaded = 1;
+    set_error(p, NULL);
 
     while (!s->abort && !p->quit) {
         /* Backpressure: packet queues full -> stop reading (infbuf cap) */
@@ -1480,7 +1495,7 @@ static void update_buffering(Player *p, Session *s)
         double target = p->playback_started ? REBUFFER_SECONDS : PREBUFFER_SECONDS;
         /* A realtime TS source may never run far ahead; also start when
          * enough decoded frames are queued. */
-        if (ahead >= target || frame_queue_size(&s->frameq) >= 12 || s->demux_eof) {
+        if (ahead >= target || frame_queue_size(&s->frameq) >= 6 || s->demux_eof) {
             p->buffering = 0;
             LOGI("buffering end (cache %.1fs)", ahead);
             send_state(p);
@@ -1598,8 +1613,38 @@ static int run_main_loop(Player *p)
             player_start_url(p, url);
         }
 
+#ifdef _WIN32
+        if (p->child_hwnd && p->parent_hwnd) {
+            RECT rc, cc;
+            GetClientRect(p->parent_hwnd, &rc);
+            GetClientRect(p->child_hwnd, &cc);
+            if (rc.right != cc.right || rc.bottom != cc.bottom)
+                SetWindowPos(p->child_hwnd, HWND_BOTTOM, 0, 0,
+                             rc.right - rc.left, rc.bottom - rc.top,
+                             SWP_NOACTIVATE);
+        }
+#endif
         Session *s = p->session;
         update_buffering(p, s);
+        if (s && p->buffering && p->loaded) {
+            static int64_t buf_since_ms = 0, buf_log_ms = 0;
+            int64_t now2 = now_ms();
+            if (!buf_since_ms)
+                buf_since_ms = now2;
+            if (now2 - buf_log_ms >= 2000) {
+                buf_log_ms = now2;
+                LOGI("buffering: cache %.1fs frames %d vq %lldKB aq %lldKB",
+                     cache_time(p, s), frame_queue_size(&s->frameq),
+                     (long long)(packet_queue_bytes(&s->videoq) / 1024),
+                     (long long)(packet_queue_bytes(&s->audioq) / 1024));
+            }
+            if (now2 - buf_since_ms > 8000 && frame_queue_size(&s->frameq) > 0) {
+                LOGW("buffering timeout, force start");
+                p->buffering = 0;
+                buf_since_ms = 0;
+                send_state(p);
+            }
+        }
         display_step(p);
         maybe_reconnect(p);
 
@@ -1648,7 +1693,8 @@ int main(int argc, char **argv)
     p->volume = 1.0;
     snprintf(p->fit, sizeof(p->fit), "contain");
     snprintf(p->user_agent, sizeof(p->user_agent),
-             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ijkplayer-win/1.0");
+             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+             "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
     p->current_time = -1;
     p->cmd_mutex = SDL_CreateMutex();
     p->clock_mutex = SDL_CreateMutex();
@@ -1689,12 +1735,45 @@ int main(int argc, char **argv)
     avformat_network_init();
 
     if (p->wid) {
+#ifdef _WIN32
+        /* Embed like mpv --wid: create our own WS_CHILD surface inside the
+         * host window and render into that. Wrapping the host HWND itself
+         * makes SDL take over / show a separate top-level window. */
+        p->parent_hwnd = (HWND)(uintptr_t)p->wid;
+        RECT rc;
+        GetClientRect(p->parent_hwnd, &rc);
+        WNDCLASSA wc;
+        memset(&wc, 0, sizeof(wc));
+        wc.lpfnWndProc = DefWindowProcA;
+        wc.hInstance = GetModuleHandleA(NULL);
+        wc.lpszClassName = "WinBoxIjkSurface";
+        wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+        RegisterClassA(&wc);
+        p->child_hwnd = CreateWindowExA(
+            0, wc.lpszClassName, NULL,
+            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+            0, 0, rc.right - rc.left, rc.bottom - rc.top,
+            p->parent_hwnd, NULL, wc.hInstance, NULL);
+        if (!p->child_hwnd) {
+            LOGE("CreateWindowEx child surface failed: %lu", GetLastError());
+            return 1;
+        }
+        /* Bottom of the z-order so the host's HTML overlay stays on top. */
+        SetWindowPos(p->child_hwnd, HWND_BOTTOM, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        p->window = SDL_CreateWindowFrom((void *)p->child_hwnd);
+        if (!p->window) {
+            LOGE("SDL_CreateWindowFrom(child) failed: %s", SDL_GetError());
+            return 1;
+        }
+        LOGI("embedded as child window %dx%d", (int)(rc.right - rc.left),
+             (int)(rc.bottom - rc.top));
+#else
         p->window = SDL_CreateWindowFrom((void *)p->wid);
-        if (!p->window)
-            LOGE("SDL_CreateWindowFrom failed: %s", SDL_GetError());
+#endif
     }
-    if (!p->window) {
-        /* Standalone test mode */
+    if (!p->window && !p->wid) {
+        /* Standalone test mode (only when no --wid was given) */
         p->window = SDL_CreateWindow("ijkplayer-win",
                                      SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                      1280, 720, SDL_WINDOW_RESIZABLE);
