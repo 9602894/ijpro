@@ -1195,7 +1195,7 @@ function bufferSnapshot(v: HTMLVideoElement): Array<{ start: number; end: number
 // 矩形随布局/窗口缩放同步给内核；状态事件驱动缓冲/错误提示。
 function IjkEmbeddedPlayer({ url }: { url: string }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
-  const [msg, setMsg] = useState('VLC 内核加载中…');
+  const [msg, setMsg] = useState('MPV 内核加载中…');
   useEffect(() => {
     let alive = true;
     const measure = () => {
@@ -1210,9 +1210,9 @@ function IjkEmbeddedPlayer({ url }: { url: string }) {
     };
     const rect = measure();
     tsDiag('ijk.start', { url: redactUrl(url), rect });
-    setMsg('VLC 内核加载中…');
+    setMsg('MPV 内核加载中…');
     void client.ijkStart({ url, live: true, volume: 1, fit: 'contain', rect: rect || undefined })
-      .catch((e) => { if (alive) setMsg(`VLC 启动失败：${e instanceof Error ? e.message : String(e)}`); });
+      .catch((e) => { if (alive) setMsg(`MPV 启动失败：${e instanceof Error ? e.message : String(e)}`); });
     let lastDiagMs = 0;
     const off = client.ijkOnState((ev) => {
       if (!alive) return;
@@ -1484,10 +1484,10 @@ export default function LivePage() {
           title={ijkAvailable === false ? '未找到 ijkplayer-win.exe（先运行 native/ijkplayer-win/build.ps1 构建），自动回落内置内核' : '直播播放内核'}
           style={{ marginLeft: 12 }}
         >
-          <option value="ijk">VLC 内核{ijkAvailable === false ? '（不可用）' : ''}</option>
+          <option value="ijk">MPV 内核{ijkAvailable === false ? '（不可用）' : ''}</option>
           <option value="html5">内置内核</option>
         </select>
-        <button type="button" onClick={handleCopyDiag} title="复制诊断日志（TS/m3u8/VLC）" style={{ marginLeft: 12, padding: '2px 10px', borderRadius: 4, border: '1px solid #555', background: diagCopied ? '#2e7d32' : '#333', color: '#fff', fontSize: 12, cursor: 'pointer' }}>{diagCopied ? '✓ 已复制' : '📋 复制诊断日志'}</button>
+        <button type="button" onClick={handleCopyDiag} title="复制诊断日志（TS/m3u8/MPV）" style={{ marginLeft: 12, padding: '2px 10px', borderRadius: 4, border: '1px solid #555', background: diagCopied ? '#2e7d32' : '#333', color: '#fff', fontSize: 12, cursor: 'pointer' }}>{diagCopied ? '✓ 已复制' : '📋 复制诊断日志'}</button>
       </div>
       <div className="layout-2 content" style={{ padding: 12 }}>
         <div className="left">
@@ -1522,7 +1522,7 @@ export default function LivePage() {
               {playUrl ? (
                 <div className="live-player" style={{ position: 'relative' }}>
                   {liveKernel === 'ijk' && ijkAvailable === null ? (
-                    <div className="empty" style={{ width: '100%', height: '100%' }}>正在检测 VLC 内核…</div>
+                    <div className="empty" style={{ width: '100%', height: '100%' }}>正在检测 MPV 内核…</div>
                   ) : effectiveKernel === 'ijk' ? (
                     <IjkEmbeddedPlayer url={playUrl} />
                   ) : playbackUrl ? (
