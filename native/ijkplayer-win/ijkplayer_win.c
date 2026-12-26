@@ -2131,7 +2131,7 @@ static int run_main_loop(Player *p)
                     SetWindowPos(p->child_hwnd, HWND_TOP,
                                  p->rect_x, p->rect_y, p->rect_w, p->rect_h,
                                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            } else {
+            } else if (!p->has_rect) {
                 RECT rc, cc;
                 GetClientRect(p->parent_hwnd, &rc);
                 GetClientRect(p->child_hwnd, &cc);
