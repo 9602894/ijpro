@@ -911,7 +911,7 @@ static AVCodecContext *open_decoder(Session *s, int stream_index, int is_video)
     ctx->thread_count = 0; /* auto */
     if (is_video) {
         /* ijkplayer skip_loop_filter: skip loop filter on bidir frames */
-        av_opt_set_int(ctx, "skip_loop_filter", 16, 0);
+        av_opt_set_int(ctx, "skip_loop_filter", 48, 0); /* tvbox09081 profile */
 #ifdef _WIN32
         /* mediacodec equivalent: d3d11va; any failure -> software decode */
         AVBufferRef *hw = NULL;
@@ -938,7 +938,7 @@ static AVCodecContext *open_decoder(Session *s, int stream_index, int is_video)
                 return NULL;
             avcodec_parameters_to_context(ctx, st->codecpar);
             ctx->thread_count = 0;
-            av_opt_set_int(ctx, "skip_loop_filter", 16, 0);
+            av_opt_set_int(ctx, "skip_loop_filter", 48, 0); /* tvbox09081 profile */
             if (avcodec_open2(ctx, codec, NULL) < 0) {
                 avcodec_free_context(&ctx);
                 return NULL;
@@ -1977,6 +1977,11 @@ static void display_step(Player *p)
     Session *s = p->session;
     if (!s || p->buffering || p->user_paused)
         return;
+    /* max-fps=30 (tvbox09081 profile): cap presentation rate */
+    static int64_t last_present_ms = 0;
+    if (now_ms() - last_present_ms < 33)
+        return;
+    last_present_ms = now_ms();
     double clock = master_clock(p, s);
     for (;;) {
         VideoFrame *vf = frame_queue_peek(&s->frameq);
