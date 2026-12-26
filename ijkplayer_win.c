@@ -57,7 +57,7 @@
  */
 
 #define SDL_MAIN_HANDLED
-#include <SDL2/SDL.h>
+#include <SDL.h>  /* SDL2 VC package: include/SDL.h (not SDL2/SDL.h) */
 
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
