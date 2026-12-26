@@ -1240,7 +1240,7 @@ function IjkEmbeddedPlayer({ url }: { url: string }) {
       if (ro) ro.disconnect();
       window.removeEventListener('resize', sendRect);
       window.clearInterval(timer);
-      void client.ijkStop().catch(() => undefined);
+      /* keep kernel process alive across channel switches */
     };
   }, [url]);
   return (
