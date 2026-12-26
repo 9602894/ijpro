@@ -1364,6 +1364,8 @@ static int session_open(Session *s)
     }
     s->video_stream = av_find_best_stream(s->fmt, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
     s->audio_stream = av_find_best_stream(s->fmt, AVMEDIA_TYPE_AUDIO, -1, s->video_stream, NULL, 0);
+    if (s->audio_stream < 0)
+        s->audio_stream = -1;
     if (s->video_stream < 0 && s->audio_stream < 0) {
         snprintf(s->open_error, sizeof(s->open_error), "no audio/video stream");
         LOGE("%s", s->open_error);
@@ -2195,6 +2197,16 @@ int main(int argc, char **argv)
             LOGE("SDL_CreateWindowFrom(child) failed: %s", SDL_GetError());
             return 1;
         }
+        /* SDL may restyle a foreign window; force it back to a visible
+         * child at the bottom of the host's z-order (below Chromium's
+         * transparent surface, same as mpv --wid). */
+        LONG_PTR style = GetWindowLongPtrA(p->child_hwnd, GWL_STYLE);
+        SetWindowLongPtrA(p->child_hwnd, GWL_STYLE,
+                          (style & ~(LONG_PTR)WS_POPUP) | WS_CHILD | WS_VISIBLE);
+        SetParent(p->child_hwnd, p->parent_hwnd);
+        SetWindowPos(p->child_hwnd, HWND_BOTTOM, 0, 0,
+                     rc.right - rc.left, rc.bottom - rc.top,
+                     SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
         LOGI("embedded as child window %dx%d", (int)(rc.right - rc.left),
              (int)(rc.bottom - rc.top));
 #else
@@ -2211,8 +2223,30 @@ int main(int argc, char **argv)
         LOGE("no window: %s", SDL_GetError());
         return 1;
     }
-    p->renderer = SDL_CreateRenderer(p->window, -1,
-                                     SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    if (p->wid) {
+        /* Embedded in the transparent Electron player window: a D3D11
+         * swapchain on a child of a layered window frequently presents
+         * invisibly (picture only flashes during channel switches).
+         * OpenGL and software renderers composite reliably there. */
+        const char *prefer[] = {"opengl", "software", "direct3d11", "direct3d"};
+        for (int i = 0; i < 4 && !p->renderer; i++) {
+            for (int d = 0; d < SDL_GetNumRenderDrivers(); d++) {
+                SDL_RendererInfo info;
+                if (SDL_GetRenderDriverInfo(d, &info) == 0 &&
+                    strcmp(info.name, prefer[i]) == 0) {
+                    p->renderer = SDL_CreateRenderer(p->window, d,
+                                                     SDL_RENDERER_PRESENTVSYNC);
+                    if (p->renderer)
+                        LOGI("renderer: %s", info.name);
+                    break;
+                }
+            }
+        }
+    }
+    if (!p->renderer) {
+        p->renderer = SDL_CreateRenderer(p->window, -1,
+                                         SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    }
     if (!p->renderer) {
         LOGW("accelerated renderer failed (%s), trying software", SDL_GetError());
         p->renderer = SDL_CreateRenderer(p->window, -1, SDL_RENDERER_SOFTWARE);
