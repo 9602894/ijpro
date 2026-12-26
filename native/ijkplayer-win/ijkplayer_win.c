@@ -448,6 +448,7 @@ typedef struct Player {
     double clock_offset;     /* A/V pts epoch rebase (some TS sources) */
     long frames_rendered;
     long frames_decoded;
+    long render_ms_max;
     int64_t audio_clock_wall_ms;
     double wall_clock_start; /* for streams without audio */
     int64_t wall_clock_start_ms;
@@ -1877,6 +1878,7 @@ static int compute_rects(Player *p, int win_w, int win_h, int vid_w, int vid_h,
 
 static void render_frame(Player *p, AVFrame *frame)
 {
+    int64_t render_t0 = now_ms();
     int win_w = 0, win_h = 0;
     SDL_GetWindowSize(p->window, &win_w, &win_h);
     if (win_w <= 0 || win_h <= 0)
@@ -1913,6 +1915,9 @@ static void render_frame(Player *p, AVFrame *frame)
     if (compute_rects(p, win_w, win_h, frame->width, frame->height, &src, &dst))
         SDL_RenderCopy(p->renderer, p->texture, &src, &dst);
     SDL_RenderPresent(p->renderer);
+    long rms = (long)(now_ms() - render_t0);
+    if (rms > p->render_ms_max)
+        p->render_ms_max = rms;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2153,13 +2158,13 @@ static int run_main_loop(Player *p)
             int64_t now3 = now_ms();
             if (s && now3 - status_log_ms >= 5000) {
                 status_log_ms = now3;
-                LOGI("status: loaded=%d buffering=%d started=%d cache %.1fs frames %d vq %lldKB aq %lldKB time %.1f clock %.1f rendered %ld decoded %ld",
+                LOGI("status: loaded=%d buffering=%d started=%d cache %.1fs frames %d vq %lldKB aq %lldKB time %.1f clock %.1f rendered %ld decoded %ld renderMax %ldms",
                      p->loaded, p->buffering, p->playback_started,
                      cache_time(p, s), frame_queue_size(&s->frameq),
                      (long long)(packet_queue_bytes(&s->videoq) / 1024),
                      (long long)(packet_queue_bytes(&s->audioq) / 1024),
                      p->current_time, s ? master_clock(p, s) : -1,
-                     p->frames_rendered, p->frames_decoded);
+                     p->frames_rendered, p->frames_decoded, p->render_ms_max);
             }
         }
 
@@ -2328,7 +2333,7 @@ int main(int argc, char **argv)
          * swapchain on a child of a layered window frequently presents
          * invisibly (picture only flashes during channel switches).
          * OpenGL and software renderers composite reliably there. */
-        const char *prefer[] = {"direct3d11", "opengl", "software", "direct3d"};
+        const char *prefer[] = {"opengl", "direct3d11", "software", "direct3d"}; /* d3d11 Present blocks ~2s on Electron child window */
         const char *prefer_transparent[] = {"opengl", "software", "direct3d11", "direct3d"};
         const char **pref = p->has_rect ? prefer : prefer_transparent;
         for (int i = 0; i < 4 && !p->renderer; i++) {
