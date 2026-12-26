@@ -1209,12 +1209,19 @@ function IjkEmbeddedPlayer({ url }: { url: string }) {
       };
     };
     const rect = measure();
+    tsDiag('ijk.start', { url: redactUrl(url), rect });
     setMsg('IJK 内核加载中…');
     void client.ijkStart({ url, live: true, volume: 1, fit: 'contain', rect: rect || undefined })
       .catch((e) => { if (alive) setMsg(`IJK 启动失败：${e instanceof Error ? e.message : String(e)}`); });
+    let lastDiagMs = 0;
     const off = client.ijkOnState((ev) => {
       if (!alive) return;
       const st = ev.state;
+      const nowMs = Date.now();
+      if (nowMs - lastDiagMs >= 2000) {
+        lastDiagMs = nowMs;
+        tsDiag('ijk.state', { session: ev.session, ...st });
+      }
       if (st.error) setMsg(`播放失败：${st.error}（可换线路或切回内置内核）`);
       else if (st.playbackStarted && !st.buffering) setMsg('');
       else if (st.buffering) setMsg('缓存中…');
@@ -1480,7 +1487,7 @@ export default function LivePage() {
           <option value="ijk">IJK 内核{ijkAvailable === false ? '（不可用）' : ''}</option>
           <option value="html5">内置内核</option>
         </select>
-        <button type="button" onClick={handleCopyDiag} title="复制 TS 诊断日志" style={{ marginLeft: 12, padding: '2px 10px', borderRadius: 4, border: '1px solid #555', background: diagCopied ? '#2e7d32' : '#333', color: '#fff', fontSize: 12, cursor: 'pointer' }}>{diagCopied ? '✓ 已复制' : '📋 复制 TS 诊断日志'}</button>
+        <button type="button" onClick={handleCopyDiag} title="复制诊断日志（TS/m3u8/IJK）" style={{ marginLeft: 12, padding: '2px 10px', borderRadius: 4, border: '1px solid #555', background: diagCopied ? '#2e7d32' : '#333', color: '#fff', fontSize: 12, cursor: 'pointer' }}>{diagCopied ? '✓ 已复制' : '📋 复制诊断日志'}</button>
       </div>
       <div className="layout-2 content" style={{ padding: 12 }}>
         <div className="left">
