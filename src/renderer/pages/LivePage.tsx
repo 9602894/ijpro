@@ -1306,7 +1306,7 @@ export default function LivePage() {
   // ★ 直播内核：ijk = ijkplayer-win 原生内核（独立播放器窗口渲染，默认）；
   //   html5 = 页面内 hls.js/mpegts.js。ijk 不可用时自动回落 html5。
   const [liveKernel, setLiveKernel] = useState<'ijk' | 'html5'>(() => {
-    try { return localStorage.getItem('winbox-live-kernel') === 'html5' ? 'html5' : 'ijk'; } catch { return 'ijk'; }
+    try { return localStorage.getItem('winbox-live-kernel-v2') === 'ijk' ? 'ijk' : 'html5'; } catch { return 'html5'; }
   });
   const [ijkAvailable, setIjkAvailable] = useState<boolean | null>(null);
   useEffect(() => {
@@ -1433,7 +1433,7 @@ export default function LivePage() {
   // IJK 内嵌在主窗口直播区播放（IjkEmbeddedPlayer），不再弹独立窗口。
   const switchLiveKernel = (k: 'ijk' | 'html5') => {
     setLiveKernel(k);
-    try { localStorage.setItem('winbox-live-kernel', k); } catch { /* ignore */ }
+    try { localStorage.setItem('winbox-live-kernel-v2', k); } catch { /* ignore */ }
     if (k === 'html5') void client.ijkStop().catch(() => undefined);
   };
   async function refreshEpg(index: number, gs: LiveGroup[], currentChannelName: string) {
