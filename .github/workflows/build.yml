@@ -475,17 +475,17 @@ jobs:
       # ==================================================================
       # 8b. 构建 ijkplayer 直播内核 -> resources/ijkplayer/
       # ==================================================================
-      - name: Build GStreamer live kernel
+      - name: Build MediaFoundation live kernel
         if: github.event.inputs.action != 'delete-only'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          ./native/gst-live/build.ps1
+          ./native/mf-live/build.ps1
           if ($LASTEXITCODE -ne 0) { throw "vlc build failed: $LASTEXITCODE" }
-          if (-not (Test-Path "resources/gstlive/gst-live.exe")) {
-            throw "resources/gstlive/gst-live.exe missing after build"
+          if (-not (Test-Path "resources/mflive/mf-live.exe")) {
+            throw "resources/mflive/mf-live.exe missing after build"
           }
-          Get-ChildItem resources/gstlive | Format-Table Name, Length
+          Get-ChildItem resources/mflive | Format-Table Name, Length
 
       - name: Package with electron-builder
         if: github.event.inputs.action != 'delete-only'
