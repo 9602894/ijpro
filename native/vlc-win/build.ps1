@@ -7,7 +7,8 @@ if (-not (Test-Path (Join-Path $vlcDir 'libvlc.dll'))) {
   $seven = Join-Path $tp '7zr.exe'
   if (-not (Test-Path $seven)) { Invoke-WebRequest 'https://www.7-zip.org/a/7zr.exe' -OutFile $seven }
   $archive = Join-Path $tp 'vlc.7z'
-  Invoke-WebRequest 'https://get.videolan.org/vlc/3.0.21/win64/vlc-3.0.21-win64.7z' -OutFile $archive
+  Invoke-WebRequest 'https://download.videolan.org/pub/videolan/vlc/3.0.21/win64/vlc-3.0.21-win64.7z' -OutFile $archive
+  if ((Get-Item $archive).Length -lt 10MB) { throw "vlc archive download failed, size=$((Get-Item $archive).Length)" }
   & $seven x $archive "-o$tp" -y | Out-Null
 }
 $env:VLC_DIR = $vlcDir
