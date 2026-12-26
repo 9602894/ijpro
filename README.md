@@ -1,118 +1,68 @@
-# ijkplayer-win
+# Win-Box
 
-ijkplayer 架构的 Windows 原生直播播放内核。单文件 C11 实现，基于现代
-FFmpeg（≥7 API）+ SDL2，编译出 `ijkplayer-win.exe`，供 Electron 等
-宿主程序以子窗口嵌入方式播放直播流（m3u8 / TS / FLV 等）。
+把安卓 TVBox（CatVod 引擎）移植为 **Windows 桌面应用** —— Electron + React + TypeScript + Vite。
 
-## 背景
+纯 Vibe coding 项目：本人 0 代码基础，包括开源与发布流程均由 AI 协助完成。
 
-ijkplayer（Bilibili）官方只有 Android/iOS 版。现有的 Windows 移植
-[harlanc/ijkplayer-windows](https://github.com/harlanc/ijkplayer-windows)
-是 2018 年基于 FFmpeg 3.4 的代码，所用 API 已被 FFmpeg 删除，且依赖
-ANGLE/OpenAL 二进制、无发布包。本仓库参照它的分层结构重写：
+> 本项目是**个人学习 / 研究性质的开源实现**，与安卓版及任何第三方站点、平台无隶属关系。
+> 仓库仅包含**核心源码**，不含任何第三方私有蜘蛛 jar、JVM 运行时、逆向壳或专有产物。
 
-| ijkplayer-windows | 本仓库 |
-|---|---|
-| `ijkmedia/ijkplayer/windows/ijkplayer_win.c` 入口 | `main()` + `player_start_url()` |
-| `ijkmedia/ijkplayer/ff_ffplay.c` 核心 | demux/解码线程 + `display_step()`（现代 send/receive API） |
-| `windows/pipeline/ffpipeline_windows.c` 硬解选择 | `open_decoder()`：d3d11va 硬解 / 软解 |
-| `ijksdl/windows/ijksdl_vout_win_nativewindows.c` | SDL 渲染器 + IYUV 纹理渲染到 `--wid` HWND |
-| `ijksdl/windows/ijksdl_aout_win_openal.c` | SDL 音频回调拉取 PCM |
-| `FFP_MSG_*` 消息循环 | 命名管道 JSON 状态事件 |
+**链接**：[GitHub 主页](https://github.com/yagami-hue/Win-box) ·
 
-## 特性
+---本仓库是通过[GitHub 主页](https://github.com/yagami-hue/Win-box) ·进行修改。仅供本人使用。
 
-- demux 线程 → packet queue（约 64MB 字节限流背压）→ 音视频解码线程
-  → frame queue → 音频时钟 A/V 同步
-- framedrop：视频落后音频 >120ms 丢帧，不拖慢音频
-- packet-buffering：起播先攒约 3 秒；播放中缓存 <0.4 秒暂停出画/出声，
-  攒够约 2 秒恢复
-- 断线重连：FFmpeg http reconnect；`reconnect_streamed` 只对 TS/FLV 开、
-  HLS 不开（分片是有限文件，带了每个分片结束都会退避）；EOF/读错误
-  自动重开，退避 1/2/5 秒，连续失败 >6 次上报 error
-- d3d11va 硬解（get_format 协商、hw 帧回读转 YUV420P），失败自动软解
-- 画面比例 fit：contain / fill / cover / r169 / r43 / none
-- 日志打 stderr，`[ijk]` 前缀
+## ⚠️ 免责声明（请务必阅读）
 
-## 上传 GitHub 构建（推荐）
+1. **软件性质**：Win-Box 是开源学习项目，本质上只是一个**通用影片播放工具**（播放器外壳）；不含任何盈利行为，不提供服务、**不存储、不推送任何影视资源与内容**。
+2. **不提供内容**：本项目**不内置任何资源索引、不运营任何内容服务器**。你在使用中自行配置 / 导入的播放源、直播源、弹幕与字幕接口、网盘凭据与内容，全部来自**第三方**，与本软件及作者无关；软件内的本地代理（`127.0.0.1`）仅用于你自己设备上的本机播放转发。
+3. **无隶属关系**：与任何影视平台、内容站点、网盘服务、TVBox / CatVod 及其发行方**均无隶属、合作、代理或授权关系**；相关名称与商标归各自权利人所有。
+4. **使用者责任**：请确保你导入的第三方源与使用行为**符合所在地法律法规**，且不得用于传播、观看任何违法或侵权内容；因使用第三方来源引发的一切后果（含版权、侵权、内容合法性）由用户与第三方自行承担，作者免责。
+5. **权利通知**：本软件不对任何第三方内容主张权利，也未从第三方内容中获利。若权利人认为本项目某项行为可能侵权，请通过 [Issues](https://github.com/yagami-hue/Win-box/issues) 联系，作者将及时核实并配合处理（移除相关内容 / 停止分发）。
+6. **无担保**：软件按**「现状」**提供，不附带任何明示或默示担保；作者不对使用或无法使用本软件造成的任何直接或间接损失负责。不接受上述约定请立即停止使用并删除本软件。
 
-本仓库自带 GitHub Actions 工作流，不需要在本地装编译环境：
+> 应用内「说明」页（侧栏最后一项）提供同一份声明的完整版。
 
-1. 在 GitHub 新建一个空仓库（不要勾选 README/.gitignore 初始化）。
-2. 把本目录全部文件推上去：
-   ```bash
-   git init
-   git add .
-   git commit -m "ijkplayer-win: initial commit"
-   git branch -M main
-   git remote add origin https://github.com/<你的用户名>/<仓库名>.git
-   git push -u origin main
-   ```
-3. 打开仓库的 **Actions** 页，`Build ijkplayer-win` 会自动在
-   Windows runner 上构建（也可手动 Run workflow）。
-4. 构建成功后，在该 run 页面底部 **Artifacts** 下载 `ijkplayer-win.zip`，
-   里面是 `ijkplayer-win.exe` + FFmpeg/SDL2 依赖 DLL。
 
-## 本地构建（Windows）
+## 快速开始
 
-需要 CMake ≥3.20 + Visual Studio 2022（C++ 工作负载）：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\build.ps1
+```bash
+pnpm install              # 依赖（node_modules 不入库）
+pnpm test                 # Vitest 引擎单测
+pnpm run typecheck        # 双 tsc 类型检查
+pnpm run dev              # 开发（vite + esbuild watch + electron）
+pnpm run build            # 构建（主进程 + 渲染层）
 ```
 
-脚本自动下载依赖到 `third_party/`（FFmpeg BtbN win64 GPL shared、
-SDL2 2.30.9 VC 开发包），产物在 `dist/ijkplayer/`。
+运行时依赖（**不入库**，按需自行准备）：JDK / JRE、`stubs.jar` 桥、嵌入式 CPython、shell-shim、unidbg 运行时等。
 
-## 运行
+## 发布附件
 
-独立窗口测试（不嵌入）：
+当前更新器下载完整安装包，不使用 `.blockmap`；NSIS 配置已关闭差分包生成。
+发布时仅上传当前版本的 `.exe` 安装包，不上传 `.blockmap` 或构建元数据，也不要使用整个输出目录的通配符上传。
 
-```powershell
-.\dist\ijkplayer\ijkplayer-win.exe --url=https://example.com/live.m3u8
+```bash
+pnpm run release:upload -- --dry-run  # 预览当前版本的上传文件，不执行上传
+pnpm run release:upload              # 上传到已创建的 release<版本号>
 ```
 
-嵌入宿主窗口 + 管道控制（Electron 集成方式）：
+上传脚本默认使用本机 `127.0.0.1:7897` HTTPS 代理加速 GitHub CLI；可用 `GH_UPLOAD_PROXY` 指定代理，设置为 `direct`（或 `none`）则直连。
+
+上传命令读取 `package.json` 的版本和输出目录，只选择当前版本的 Setup / 可选 portable `.exe`；不自动创建 Release、修改正文或覆盖已有附件。
+
+源码仓库的支持作者图片为纯空白占位图。正式发行构建可设置 `WINBOX_SUPPORT_IMAGE` 为本机图片路径；原图放在已忽略的 `.tmp/` 中，不提交到源码仓库，也不单独上传为 Release 附件。
+
+## 目录结构
 
 ```
-ijkplayer-win.exe --wid=<HWND十进制> --pipe=\\.\pipe\<名字> --volume=0..100
+tvbox-win/
+├── src/            # 四层：shared / engine / main / renderer
+├── tests/          # 引擎单测（Vitest）
+├── scripts/        # 构建与打包脚本
+├── resources/      # js-lib + jvm 宿主源码（*.java，含 native-bridge 原生桥）
 ```
 
-进程是命名管道服务端，宿主连接后发 JSON 行命令：
 
-```json
-{"cmd":"loadfile","url":"https://example.com/live.m3u8"}
-{"cmd":"pause"}
-{"cmd":"play"}
-{"cmd":"volume","value":0.5}
-{"cmd":"fit","value":"contain"}
-{"cmd":"quit"}
-```
-
-进程每 200ms 或状态变化时回一行状态事件：
-
-```json
-{"event":"state","time":12.3,"duration":null,"paused":false,"buffering":false,"loaded":true,"live":true,"playbackStarted":true,"error":null,"videoW":1920,"videoH":1080,"cacheKbps":0,"cacheTime":3.1,"exited":false}
-```
-
-`quit` 或管道断开都会干净退出，不留孤儿进程。
-
-## Electron 集成
-
-`electron-integration/` 里是给 Win-Box（bprouse）准备的完整接入代码：
-把其中 `src/`、`tests/` 按路径覆盖到该仓库，构建产物解压到
-`resources/ijkplayer/`，直播页默认即走 IJK 内核（点播仍走 mpv）。
-详见 `electron-integration/说明-直播IJK内核.md`。
-
-## 已知限制
-
-- 尚未在 Windows 实机验证；首次构建/运行可能需要修小问题
-  （链接库、SDL 渲染后端等），看 Actions 日志和 stderr 的 `[ijk]` 日志。
-- 硬解帧回读非零拷贝；仅一路音视频；无字幕/倍速/seek（直播不需要）。
-- 直播延迟约 3 秒起步（预缓冲换流畅）。
 
 ## 许可
 
-本仓库代码按 LGPL-2.1-or-later 发布（与 ijkplayer 一致）。
-运行时依赖的 FFmpeg 为 BtbN GPL shared 构建，分发时请同时遵守
-FFmpeg 的 GPL 条款；SDL2 为 zlib 许可。
+代码采用 MIT 许可证（见 [LICENSE](LICENSE)）。请遵守第三方软件（蜘蛛 jar、运行时、壳等）各自的版权与许可。
