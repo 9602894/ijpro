@@ -1322,6 +1322,9 @@ export default function LivePage() {
   const effectiveKernel: 'ijk' | 'html5' =
     liveKernel === 'ijk' && ijkAvailable && !isM3u8 ? 'ijk' : 'html5';
   const kernelRef = useRef(effectiveKernel);
+  useEffect(() => {
+    if (effectiveKernel === 'html5') void client.ijkStop().catch(() => undefined);
+  }, [effectiveKernel]);
   kernelRef.current = effectiveKernel;
   // 离开直播页 → 关播放器窗口停掉 ijk（避免切到别的页面还在出声）
   useEffect(() => () => {
