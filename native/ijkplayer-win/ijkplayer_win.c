@@ -1619,6 +1619,13 @@ static int audio_decode_thread(void *arg)
 
     AVFrame *frame = av_frame_alloc();
     while (!s->abort && !p->quit) {
+        /* Cap PCM backlog at 3 s: unbounded PCM lets audio decode race
+         * minutes ahead, the audio clock then lags video pts and the
+         * display waits on "early" frames (frozen picture, smooth
+         * sound). Backpressure here keeps A/V on the same timeline. */
+        while (!s->abort && !p->quit &&
+               s->audio_pcm.bytes > 3 * AUDIO_BYTES_PER_SEC)
+            SDL_Delay(10);
         AVPacket *pkt = NULL;
         if (packet_queue_pop(&s->audioq, &pkt, NULL, tb) < 0)
             break;
