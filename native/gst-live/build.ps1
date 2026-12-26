@@ -2,11 +2,12 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $tp = Join-Path $root 'third_party'
 New-Item -ItemType Directory -Force $tp | Out-Null
-$ver = '1.24.10'
+$ver = '1.24.12'
 foreach ($kind in @('runtime','devel')) {
   $msi = Join-Path $tp "gstreamer-$kind.msi"
   if (-not (Test-Path $msi)) {
-    $url = "https://gstreamer.freedesktop.org/data/pkg/windows/$ver/msvc/gstreamer-1.0-$kind-x86_64-$ver.msi"
+    $name = if ($kind -eq 'runtime') { "gstreamer-1.0-msvc-x86_64-$ver.msi" } else { "gstreamer-1.0-devel-msvc-x86_64-$ver.msi" }
+    $url = "https://gstreamer.freedesktop.org/data/pkg/windows/$ver/msvc/$name"
     Write-Host "downloading $url"
     Invoke-WebRequest $url -OutFile $msi
   }
