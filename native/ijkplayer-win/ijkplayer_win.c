@@ -102,8 +102,8 @@ typedef void *HWND; /* syntax-check stub on non-Windows */
 #define AUDIO_BYTES_PER_SEC (AUDIO_SAMPLE_RATE * AUDIO_CHANNELS * 2) /* S16 */
 #define PACKET_QUEUE_MAX_BYTES (15 * 1024 * 1024) /* tvbox max-buffer-size */ /* max-buffer-size */
 #define VIDEO_FRAME_QUEUE_MAX 24
-#define PREBUFFER_SECONDS 4.0   /* packet-buffering: initial cache target */
-#define REBUFFER_SECONDS 3.0    /* packet-buffering: resume threshold */
+#define PREBUFFER_SECONDS 2.5   /* packet-buffering: initial cache target */
+#define REBUFFER_SECONDS 2.0    /* packet-buffering: resume threshold */
 #define MAX_RECONNECT_FAILURES 6
 
 /* ------------------------------------------------------------------ */
@@ -1311,8 +1311,8 @@ static int session_open(Session *s)
 
     AVDictionary *opts = NULL;
     /* Live startup: probe less than VOD defaults (ijkplayer analyzeduration) */
-    av_dict_set(&opts, "analyzeduration", "5000000", 0);
-    av_dict_set(&opts, "probesize", "5242880", 0);
+    av_dict_set(&opts, "analyzeduration", "1000000", 0);
+    av_dict_set(&opts, "probesize", "1048576", 0);
     av_dict_set(&opts, "rw_timeout", "15000000", 0); /* 15 s socket timeout */
     av_dict_set(&opts, "reconnect", "1", 0);
     av_dict_set(&opts, "reconnect_delay_max", "5", 0);
@@ -1923,10 +1923,15 @@ static void update_buffering(Player *p, Session *s)
         return;
     if (p->buffering) {
         double target = p->playback_started ? REBUFFER_SECONDS : PREBUFFER_SECONDS;
-        /* A realtime TS source may never run far ahead; also start when
-         * enough decoded frames are queued. */
-        if (ahead >= target || frame_queue_size(&s->frameq) >= 6 || s->demux_eof ||
-            (frame_queue_size(&s->frameq) > 0 && s->audio_pcm.bytes > AUDIO_BYTES_PER_SEC)) {
+        /* ijk high-water-mark style: wait for real cache; only force
+         * start after 10 s so a realtime-paced source cannot hang. */
+        static int64_t buffering_since_ms = 0;
+        if (buffering_since_ms == 0)
+            buffering_since_ms = now_ms();
+        int force = frame_queue_size(&s->frameq) > 0 &&
+                    now_ms() - buffering_since_ms > 10000;
+        if (ahead >= target || s->demux_eof || force) {
+            buffering_since_ms = 0;
             p->buffering = 0;
             LOGI("buffering end (cache %.1fs)", ahead);
             send_state(p);
