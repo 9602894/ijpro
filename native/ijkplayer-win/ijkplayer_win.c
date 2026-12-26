@@ -525,22 +525,7 @@ static void set_error(Player *p, const char *msg)
 /* Master clock in stream-pts seconds, or -1 when unknown. */
 static double master_clock(Player *p, Session *s)
 {
-    if (s && s->audio_stream >= 0) {
-        SDL_LockMutex(p->clock_mutex);
-        double c = p->audio_clock + p->clock_offset;
-        int64_t wall = p->audio_clock_wall_ms;
-        SDL_UnlockMutex(p->clock_mutex);
-        if (c < 0)
-            return -1;
-        if (p->user_paused || p->buffering)
-            return c;
-        /* Extrapolate between audio callbacks, but cap it: when the
-         * network stalls and no PCM arrives, an ever-advancing clock
-         * makes every late video frame get dropped (frozen picture
-         * with sound). Freezing the clock lets video resume. */
-        double extra = (double)(now_ms() - wall) / 1000.0;
-        return c + (extra > 0.5 ? 0.5 : extra);
-    }
+    (void)s;
     if (p->wall_clock_start_ms == 0)
         return -1;
     if (p->user_paused || p->buffering)
@@ -552,6 +537,7 @@ static void reset_clocks(Player *p)
 {
     SDL_LockMutex(p->clock_mutex);
     p->audio_clock = -1;
+    p->wall_clock_start_ms = 0;
     p->clock_offset = 0;
     p->audio_clock_wall_ms = now_ms();
     SDL_UnlockMutex(p->clock_mutex);
@@ -2019,10 +2005,8 @@ static void display_step(Player *p)
              * the wall clock for audio-less streams. */
             render_frame(p, vf->frame);
             p->current_time = vf->pts;
-            if (s->audio_stream < 0) {
-                p->wall_clock_start = vf->pts;
-                p->wall_clock_start_ms = now_ms();
-            }
+            p->wall_clock_start = vf->pts;
+            p->wall_clock_start_ms = now_ms();
             if (!p->playback_started) {
                 p->playback_started = 1;
                 p->reconnect_failures = 0;
@@ -2032,7 +2016,15 @@ static void display_step(Player *p)
             return;
         }
         double diff = vf->pts - clock;
-        if (diff > 3.0) {
+        if (diff > 3.0 || diff < -3.0) {
+            /* Pts discontinuity (source jump / epoch change): re-anchor
+             * the wall clock on this frame instead of waiting/dropping. */
+            p->wall_clock_start = vf->pts;
+            p->wall_clock_start_ms = now_ms();
+            clock = vf->pts;
+            diff = 0;
+        }
+        if (0) {
             /* Audio clock base does not match video pts (some TS sources):
              * waiting would freeze on "buffering" forever. Render now and
              * let framedrop/audio catch up. */
@@ -2224,6 +2216,7 @@ int main(int argc, char **argv)
     p->pipe_write_mutex = SDL_CreateMutex();
     SDL_LockMutex(p->clock_mutex);
     p->audio_clock = -1;
+    p->wall_clock_start_ms = 0;
     p->clock_offset = 0;
     SDL_UnlockMutex(p->clock_mutex);
 
