@@ -59,6 +59,8 @@ static void play_url(const char *url) {
         libvlc_media_add_option(m, ":live-caching=10000");
         libvlc_media_add_option(m, ":http-reconnect=true");
         libvlc_media_add_option(m, ":ts-seek-percent=true");
+        libvlc_media_add_option(m, ":demux=ts");
+        libvlc_media_add_option(m, ":clock-jitter=5000");
     }
     libvlc_media_add_option(m, ":clock-jitter=0");
     libvlc_media_add_option(m, ":clock-synchro=0");
@@ -184,6 +186,24 @@ int main(int argc, char **argv) {
     for (;;) {
         while (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessage(&msg); }
         if (GetTickCount() - last_state >= 200) { last_state = GetTickCount(); send_state(); }
+        static DWORD last_stats = 0;
+        if (g_mp && GetTickCount() - last_stats >= 5000) {
+            last_stats = GetTickCount();
+            libvlc_media_t *m = libvlc_media_player_get_media(g_mp);
+            if (m) {
+                libvlc_media_stats_t st;
+                if (libvlc_media_get_stats(m, &st)) {
+                    char sb[512];
+                    snprintf(sb, sizeof(sb),
+                      "stats in %.0fKB/s demux %.0fKB/s read %lldKB displayed %d dropped %d lostA %d",
+                      st.f_input_bitrate * 1000, st.f_demux_bitrate * 1000,
+                      (long long)(st.i_read_bytes / 1024),
+                      st.i_displayed_pictures, st.i_lost_pictures, st.i_lost_abuffers);
+                    logmsg(sb);
+                }
+                libvlc_media_release(m);
+            }
+        }
         Sleep(5);
     }
 }
