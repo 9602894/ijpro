@@ -109,7 +109,7 @@ export class IjkController {
     if (opts.fit) args.push(`--fit=${opts.fit}`);
     if (opts.rect) args.push(`--rect=${Math.round(opts.rect.x)},${Math.round(opts.rect.y)},${Math.round(opts.rect.w)},${Math.round(opts.rect.h)}`);
     this.log.i(`gst: 启动（session=${session}，${st.note}）→ ${url.slice(0, 120)}`);
-    const proc = spawn(st.path, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GST_PLUGIN_SYSTEM_PATH: join(resourcesDir(), 'gstlive', 'lib', 'gstreamer-1.0'), GST_REGISTRY_FORK: 'no' } });
+    const proc = spawn(st.path, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GST_PLUGIN_SYSTEM_PATH: join(resourcesDir(), 'gstlive', 'lib', 'gstreamer-1.0'), GST_REGISTRY_FORK: 'no', GST_REGISTRY: join(resourcesDir(), 'gstlive', 'registry.bin') } });
     this.proc = proc;
     proc.on('error', (e) => {
       this.log.w(`gst: 进程错误 ${e.message}`);
