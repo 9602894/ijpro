@@ -1316,7 +1316,11 @@ export default function LivePage() {
       .catch(() => { if (alive) setIjkAvailable(false); });
     return () => { alive = false; };
   }, []);
-  const effectiveKernel: 'ijk' | 'html5' = liveKernel === 'ijk' && ijkAvailable ? 'ijk' : 'html5';
+  /* Hybrid routing: MF kernel plays TS smoothly; m3u8 goes to the
+   * built-in MSE kernel (MF HLS fails on some playlists). */
+  const isM3u8 = /\.m3u8(\?|#|$)/i.test(playUrl || '');
+  const effectiveKernel: 'ijk' | 'html5' =
+    liveKernel === 'ijk' && ijkAvailable && !isM3u8 ? 'ijk' : 'html5';
   const kernelRef = useRef(effectiveKernel);
   kernelRef.current = effectiveKernel;
   // 离开直播页 → 关播放器窗口停掉 ijk（避免切到别的页面还在出声）
