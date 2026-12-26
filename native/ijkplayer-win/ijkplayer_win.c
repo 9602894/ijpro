@@ -307,6 +307,14 @@ static VideoFrame *frame_queue_peek(FrameQueue *q)
     return f;
 }
 
+static VideoFrame *frame_queue_peek_next(FrameQueue *q)
+{
+    SDL_LockMutex(q->mutex);
+    VideoFrame *f = q->size > 1 ? &q->frames[(q->rindex + 1) % VIDEO_FRAME_QUEUE_MAX] : NULL;
+    SDL_UnlockMutex(q->mutex);
+    return f;
+}
+
 static void frame_queue_pop_head(FrameQueue *q)
 {
     SDL_LockMutex(q->mutex);
@@ -438,6 +446,8 @@ typedef struct Player {
     SDL_mutex *clock_mutex;
     double audio_clock;      /* seconds, -1 unknown */
     double clock_offset;     /* A/V pts epoch rebase (some TS sources) */
+    long frames_rendered;
+    long frames_decoded;
     int64_t audio_clock_wall_ms;
     double wall_clock_start; /* for streams without audio */
     int64_t wall_clock_start_ms;
@@ -918,6 +928,7 @@ static AVCodecContext *open_decoder(Session *s, int stream_index, int is_video)
         /* mediacodec equivalent: d3d11va; any failure -> software decode */
         AVBufferRef *hw = NULL;
         if (av_hwdevice_ctx_create(&hw, AV_HWDEVICE_TYPE_D3D11VA, NULL, NULL, 0) == 0) {
+            ctx->thread_count = 1;
             ctx->hw_device_ctx = av_buffer_ref(hw);
             ctx->get_format = get_hw_format;
             s->hw_device_ctx = hw;
@@ -1575,6 +1586,7 @@ static int video_decode_thread(void *arg)
             av_frame_unref(frame);
             if (!yuv)
                 continue;
+            s->player->frames_decoded++;
             if (frame_queue_push(&s->frameq, yuv, pts) < 0) {
                 av_frame_free(&yuv);
                 break;
@@ -2039,11 +2051,19 @@ static void display_step(Player *p)
         }
         if (diff > 0.04)
             return; /* frame is early; wait */
-        if (diff < -0.04 && frame_queue_size(&s->frameq) > 1) { /* framedrop=5 */
+        if (diff < -0.12 && frame_queue_size(&s->frameq) > 1) { /* framedrop */
             frame_queue_pop_head(&s->frameq); /* framedrop=1 */
             continue;
         }
+        /* Skip to latest due frame: present is vsync-bound, rendering
+         * every due frame at 50 fps falls behind and freezes. */
+        VideoFrame *next = frame_queue_peek_next(&s->frameq);
+        if (next && next->pts - clock <= 0.04) {
+            frame_queue_pop_head(&s->frameq);
+            continue;
+        }
         render_frame(p, vf->frame);
+        p->frames_rendered++;
         p->current_time = vf->pts;
         if (!p->playback_started) {
             p->playback_started = 1;
@@ -2134,12 +2154,12 @@ static int run_main_loop(Player *p)
             int64_t now3 = now_ms();
             if (s && now3 - status_log_ms >= 5000) {
                 status_log_ms = now3;
-                LOGI("status: loaded=%d buffering=%d started=%d cache %.1fs frames %d vq %lldKB aq %lldKB time %.1f",
+                LOGI("status: loaded=%d buffering=%d started=%d cache %.1fs frames %d vq %lldKB aq %lldKB time %.1f rendered %ld decoded %ld",
                      p->loaded, p->buffering, p->playback_started,
                      cache_time(p, s), frame_queue_size(&s->frameq),
                      (long long)(packet_queue_bytes(&s->videoq) / 1024),
                      (long long)(packet_queue_bytes(&s->audioq) / 1024),
-                     p->current_time);
+                     p->current_time, p->frames_rendered, p->frames_decoded);
             }
         }
 
