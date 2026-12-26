@@ -1222,24 +1222,27 @@ function IjkEmbeddedPlayer({ url }: { url: string }) {
         lastDiagMs = nowMs;
         tsDiag('ijk.state', { session: ev.session, ...st });
       }
-      if (st.error) setMsg(`播放失败：${st.error}（可换线路或切回内置内核）`);
-      else if (st.playbackStarted && !st.buffering) setMsg('');
-      else if (st.buffering) setMsg('缓存中…');
+      const next = st.error ? `播放失败：${st.error}（可换线路或切回内置内核）`
+        : st.playbackStarted && !st.buffering ? '' : st.buffering ? '缓存中…' : null;
+      if (next !== null) setMsg((prev) => (prev === next ? prev : next));
     });
+    let lastRect = '';
     const sendRect = () => {
       const r = measure();
-      if (r) void client.ijkCmd({ type: 'rect', value: r }).catch(() => undefined);
+      if (!r) return;
+      const key = `${r.x},${r.y},${r.w},${r.h}`;
+      if (key === lastRect) return; /* dedupe: avoid SetWindowPos churn */
+      lastRect = key;
+      void client.ijkCmd({ type: 'rect', value: r }).catch(() => undefined);
     };
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sendRect) : null;
     if (ro && hostRef.current) ro.observe(hostRef.current);
     window.addEventListener('resize', sendRect);
-    const timer = window.setInterval(sendRect, 1000);
     return () => {
       alive = false;
       if (typeof off === 'function') off();
       if (ro) ro.disconnect();
       window.removeEventListener('resize', sendRect);
-      window.clearInterval(timer);
       /* keep kernel process alive across channel switches */
     };
   }, [url]);
