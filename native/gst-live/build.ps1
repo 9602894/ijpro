@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $tp = Join-Path $root 'third_party'
 New-Item -ItemType Directory -Force $tp | Out-Null
-$ver = '1.24.12'
+$ver = '1.22.12'
 foreach ($kind in @('runtime','devel')) {
   $msi = Join-Path $tp "gstreamer-$kind.msi"
   if (-not (Test-Path $msi)) {
