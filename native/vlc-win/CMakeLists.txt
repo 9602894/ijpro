@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.16)
+project(vlc-win C)
+add_executable(vlc-win vlc_win.c)
+target_include_directories(vlc-win PRIVATE "$ENV{VLC_DIR}/sdk/include")
+target_link_libraries(vlc-win "$ENV{VLC_DIR}/sdk/lib/libvlc.lib" user32 gdi32)
