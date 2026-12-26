@@ -475,17 +475,17 @@ jobs:
       # ==================================================================
       # 8b. 构建 ijkplayer 直播内核 -> resources/ijkplayer/
       # ==================================================================
-      - name: Build libVLC live kernel
+      - name: Build mpv live kernel
         if: github.event.inputs.action != 'delete-only'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          ./native/vlc-win/build.ps1
+          ./native/mpv-live/build.ps1
           if ($LASTEXITCODE -ne 0) { throw "vlc build failed: $LASTEXITCODE" }
-          if (-not (Test-Path "resources/vlcplayer/vlc-win.exe")) {
-            throw "resources/vlcplayer/vlc-win.exe missing after build"
+          if (-not (Test-Path "resources/mpvlive/mpv-live.exe")) {
+            throw "resources/mpvlive/mpv-live.exe missing after build"
           }
-          Get-ChildItem resources/vlcplayer | Format-Table Name, Length
+          Get-ChildItem resources/mpvlive | Format-Table Name, Length
 
       - name: Package with electron-builder
         if: github.event.inputs.action != 'delete-only'
