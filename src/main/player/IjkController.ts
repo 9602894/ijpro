@@ -61,6 +61,17 @@ export class IjkController {
   }
 
   async start(win: BrowserWindow, opts: IjkStartOptions): Promise<{ session: number; path: string }> {
+    // Reuse the running kernel process on channel switch: respawning
+    // libVLC each time showed "loading" and stalled the UI.
+    if (this.proc && this.sock && this.proc.exitCode === null && this.target === win) {
+      this.session += 1;
+      const session = this.session;
+      this.state = initialKernelState(true);
+      if (opts.rect) this.send({ cmd: 'rect', x: opts.rect.x, y: opts.rect.y, w: opts.rect.w, h: opts.rect.h });
+      this.send({ cmd: 'loadfile', url: String(opts.url || '') });
+      this.log.i(`vlc: 换台复用进程（session=${session}）→ ${String(opts.url || '').slice(0, 120)}`);
+      return { session, path: this.status().path };
+    }
     this.stop();
     const reservation = this.session;
     const run = this.startChain.then(() => this.startInternal(win, opts, reservation));
@@ -97,15 +108,15 @@ export class IjkController {
     const args = [`--wid=${hwnd}`, `--pipe=${pipe}`, `--volume=${Math.round(volume * 100)}`];
     if (opts.fit) args.push(`--fit=${opts.fit}`);
     if (opts.rect) args.push(`--rect=${Math.round(opts.rect.x)},${Math.round(opts.rect.y)},${Math.round(opts.rect.w)},${Math.round(opts.rect.h)}`);
-    this.log.i(`ijk: 启动（session=${session}，${st.note}）→ ${url.slice(0, 120)}`);
+    this.log.i(`vlc: 启动（session=${session}，${st.note}）→ ${url.slice(0, 120)}`);
     const proc = spawn(st.path, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     this.proc = proc;
     proc.on('error', (e) => {
-      this.log.w(`ijk: 进程错误 ${e.message}`);
+      this.log.w(`vlc: 进程错误 ${e.message}`);
       if (session === this.session) this.markExited();
     });
     proc.on('exit', (code) => {
-      this.log.i(`ijk: 进程退出 code=${String(code)}`);
+      this.log.i(`vlc: 进程退出 code=${String(code)}`);
       if (session === this.session) this.markExited();
     });
     // 内核 stderr 限流：解码警告可能每秒上百行，逐行同步写日志会堵死主进程（未响应）
@@ -118,12 +129,12 @@ export class IjkController {
         if (!s) continue;
         const now = Date.now();
         if (now - logWindowStart >= 1000) {
-          if (logDropped > 0) this.log.w(`ijk: （省略 ${logDropped} 行内核日志）`);
+          if (logDropped > 0) this.log.w(`vlc: （省略 ${logDropped} 行内核日志）`);
           logWindowStart = now; logCount = 0; logDropped = 0;
         }
         if (logCount >= 20) { logDropped++; continue; }
         logCount++;
-        this.log.w(`ijk: ${s.slice(0, 200)}`);
+        this.log.w(`vlc: ${s.slice(0, 200)}`);
       }
     };
     proc.stdout?.on('data', onOut);
