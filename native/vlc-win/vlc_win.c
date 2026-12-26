@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 #include <vlc/vlc.h>
 #include <winhttp.h>
 
@@ -77,7 +78,7 @@ static int relay_open(void *opaque, void **datap, uint64_t *sizep) {
     logmsg("relay connected");
     *datap=r; *sizep=(uint64_t)-1; return 0;
 }
-static ssize_t relay_read(void *data, unsigned char *buf, size_t len) {
+static intptr_t relay_read(void *data, unsigned char *buf, size_t len) {
     Relay *r=data; DWORD got=0;
     if (WinHttpReadData(r->req,buf,(DWORD)len,&got) && got>0) return got;
     /* reconnect once */
