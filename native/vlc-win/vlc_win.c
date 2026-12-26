@@ -49,8 +49,17 @@ static void play_url(const char *url) {
     libvlc_media_t *m = libvlc_media_new_location(g_vlc, url);
     /* Live profile: hw decode, low caching, no clock sync stalls */
     libvlc_media_add_option(m, ":avcodec-hw=d3d11va");
-    libvlc_media_add_option(m, ":network-caching=3000");
-    libvlc_media_add_option(m, ":live-caching=3000");
+    if (strstr(url, ".m3u8")) {
+        /* HLS: larger cache absorbs segment jitter */
+        libvlc_media_add_option(m, ":network-caching=5000");
+        libvlc_media_add_option(m, ":live-caching=5000");
+    } else {
+        /* TS live: big cache + reconnect; source pts are unreliable */
+        libvlc_media_add_option(m, ":network-caching=10000");
+        libvlc_media_add_option(m, ":live-caching=10000");
+        libvlc_media_add_option(m, ":http-reconnect=true");
+        libvlc_media_add_option(m, ":ts-seek-percent=true");
+    }
     libvlc_media_add_option(m, ":clock-jitter=0");
     libvlc_media_add_option(m, ":clock-synchro=0");
     libvlc_media_add_option(m, ":http-user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
