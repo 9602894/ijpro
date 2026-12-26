@@ -127,20 +127,13 @@ powershell -ExecutionPolicy Bypass -File native\ijkplayer-win\build.ps1
 `build.ps1` 支持 `-OutputDir <目录>` 参数化输出（默认 `resources/ijkplayer/`），
 无交互、无需管理员，本地 Windows 与 CI 都能跑。
 
-## 上传 GitHub 构建
+## 随 Win-Box 一起构建（只有一个工作流）
 
-仓库根目录有工作流 `.github/workflows/build-ijkplayer-win.yml`：
-
-1. 把本目录（`native/ijkplayer-win/`）和该工作流文件提交并 push 到 GitHub
-   的 `main` 分支；push 触及 `native/ijkplayer-win/**` 或工作流自身时自动
-   触发，也可在 Actions 页手动 `workflow_dispatch` 触发。
-2. 工作流在 `windows-latest` runner 上运行 `build.ps1 -OutputDir dist/ijkplayer`
-   （自动下载 FFmpeg win64 shared dev + SDL2-devel、CMake 构建），构建日志
-   在 Actions 的 run 页面逐步可见，失败步骤会直接标红。
-3. 构建成功后，在该 run 页面底部的 **Artifacts** 区下载 `ijkplayer-win`
-   （即 `ijkplayer-win.zip`）。
-4. 解压到仓库的 `resources/ijkplayer/`，里面应有 `ijkplayer-win.exe`、
-   FFmpeg 的 `av*.dll`/`sw*.dll` 和 `SDL2.dll`，随包分发即可。
+ijk 内核不单独打包。Win-Box 原工作流 `.github/workflows/build.yml`
+在 electron-builder 打包前多了一步：运行本目录 `build.ps1` 把
+`ijkplayer-win.exe` + DLL 编译到 `resources/ijkplayer/`，随后随
+完整程序一起打进安装包。push 到 GitHub 后 Actions 自动完成，
+产物就是带 IJK 直播内核的 Win-Box。
 
 ## 已知限制
 

@@ -20,7 +20,7 @@ TS/FLV 带）→ d3d11va 硬解（失败回软解）→ 子窗口嵌入播放器
 - `native/ijkplayer-win/CMakeLists.txt`
 - `native/ijkplayer-win/build.ps1` 下载依赖+构建（本地/Actions 通用）
 - `native/ijkplayer-win/README.md` 架构/协议/构建说明
-- `.github/workflows/build-ijkplayer-win.yml` GitHub Actions 构建
+- `.github/workflows/build.yml` 原构建工作流（新增一步：打包前编译 ijk 内核进 `resources/ijkplayer/`，随 Win-Box 一起打包，只有一个工作流、一个程序）
 
 Electron 接入（直播专用，点播 mpv 未改）：
 - `src/main/player/IjkController.ts`（新增）主进程托管 ijk 进程
@@ -35,11 +35,13 @@ Electron 接入（直播专用，点播 mpv 未改）：
 - `tests/torrentSidecar.spec.ts`（设置默认值断言同步）
 
 ## 使用步骤
-1. 把 zip 里文件按路径覆盖到仓库，提交推送到 GitHub。
-2. Actions 自动构建（或手动 Run workflow），在 run 页面 Artifacts
-   下载 `ijkplayer-win.zip`，解压到 `resources/ijkplayer/`
-   （里面是 ijkplayer-win.exe + FFmpeg/SDL2 DLL）。
-3. 本地 `npm run typecheck` 后 `npm run dev`，进直播页默认就是
+1. 这是完整 Win-Box 源码（原程序全部保留，只改直播播放器为
+   ijkplayer，点播 mpv 未改）。把全部文件推到新仓库。
+2. 原工作流 `build.yml` 自动构建完整程序：打包前先编译 ijk 内核
+   到 `resources/ijkplayer/`，再用 electron-builder 打进安装包。
+   只有一个工作流、一个程序，不需要单独下载 ijk。
+3. 本地开发时先跑 `native/ijkplayer-win/build.ps1` 生成内核到
+   `resources/ijkplayer/`，再 `npm run dev`，进直播页默认就是
    IJK 内核；顶栏可切回内置内核。
 
 ## 验证状态（如实说明）
