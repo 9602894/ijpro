@@ -102,8 +102,8 @@ typedef void *HWND; /* syntax-check stub on non-Windows */
 #define AUDIO_BYTES_PER_SEC (AUDIO_SAMPLE_RATE * AUDIO_CHANNELS * 2) /* S16 */
 #define PACKET_QUEUE_MAX_BYTES (64 * 1024 * 1024) /* max-buffer-size */
 #define VIDEO_FRAME_QUEUE_MAX 24
-#define PREBUFFER_SECONDS 1.5   /* packet-buffering: initial cache target */
-#define REBUFFER_SECONDS 2.0    /* packet-buffering: resume threshold */
+#define PREBUFFER_SECONDS 4.0   /* packet-buffering: initial cache target */
+#define REBUFFER_SECONDS 3.0    /* packet-buffering: resume threshold */
 #define MAX_RECONNECT_FAILURES 6
 
 /* ------------------------------------------------------------------ */
@@ -457,7 +457,7 @@ typedef struct Player {
 #endif
     SDL_Renderer *renderer;
     SDL_Texture *texture;
-    int texture_w, texture_h;
+    int texture_w, texture_h, texture_fmt;
     SDL_AudioDeviceID audio_dev;
 
     /* pipe output */
@@ -523,8 +523,12 @@ static double master_clock(Player *p, Session *s)
             return -1;
         if (p->user_paused || p->buffering)
             return c;
-        /* extrapolate between audio callbacks */
-        return c + (double)(now_ms() - wall) / 1000.0;
+        /* Extrapolate between audio callbacks, but cap it: when the
+         * network stalls and no PCM arrives, an ever-advancing clock
+         * makes every late video frame get dropped (frozen picture
+         * with sound). Freezing the clock lets video resume. */
+        double extra = (double)(now_ms() - wall) / 1000.0;
+        return c + (extra > 0.5 ? 0.5 : extra);
     }
     if (p->wall_clock_start_ms == 0)
         return -1;
@@ -1488,6 +1492,12 @@ static AVFrame *convert_to_yuv420p(Session *s, AVFrame *in)
         hw_sw->pts = in->pts;
         src = hw_sw;
     }
+    if (src->format == AV_PIX_FMT_NV12 || src->format == AV_PIX_FMT_YUV420P) {
+        /* Renderer uploads NV12/YUV420P directly; no swscale per frame. */
+        AVFrame *clone = av_frame_clone(src);
+        av_frame_free(&hw_sw);
+        return clone;
+    }
     AVFrame *out = av_frame_alloc();
     if (!out) {
         av_frame_free(&hw_sw);
@@ -1864,23 +1874,32 @@ static void render_frame(Player *p, AVFrame *frame)
     SDL_GetWindowSize(p->window, &win_w, &win_h);
     if (win_w <= 0 || win_h <= 0)
         return;
-    if (!p->texture || p->texture_w != frame->width || p->texture_h != frame->height) {
+    Uint32 pixfmt = frame->format == AV_PIX_FMT_NV12 ? SDL_PIXELFORMAT_NV12
+                                                     : SDL_PIXELFORMAT_IYUV;
+    if (!p->texture || p->texture_w != frame->width || p->texture_h != frame->height ||
+        p->texture_fmt != (int)pixfmt) {
         if (p->texture)
             SDL_DestroyTexture(p->texture);
-        p->texture = SDL_CreateTexture(p->renderer, SDL_PIXELFORMAT_IYUV,
+        p->texture = SDL_CreateTexture(p->renderer, pixfmt,
                                        SDL_TEXTUREACCESS_STREAMING,
                                        frame->width, frame->height);
         p->texture_w = frame->width;
         p->texture_h = frame->height;
+        p->texture_fmt = (int)pixfmt;
         if (!p->texture) {
             LOGE("SDL_CreateTexture failed: %s", SDL_GetError());
             return;
         }
     }
-    SDL_UpdateYUVTexture(p->texture, NULL,
-                         frame->data[0], frame->linesize[0],
-                         frame->data[1], frame->linesize[1],
-                         frame->data[2], frame->linesize[2]);
+    if (pixfmt == SDL_PIXELFORMAT_NV12)
+        SDL_UpdateNVTexture(p->texture, NULL,
+                            frame->data[0], frame->linesize[0],
+                            frame->data[1], frame->linesize[1]);
+    else
+        SDL_UpdateYUVTexture(p->texture, NULL,
+                             frame->data[0], frame->linesize[0],
+                             frame->data[1], frame->linesize[1],
+                             frame->data[2], frame->linesize[2]);
     SDL_Rect src, dst;
     SDL_SetRenderDrawColor(p->renderer, 0, 0, 0, 255);
     SDL_RenderClear(p->renderer);
@@ -1910,7 +1929,7 @@ static void update_buffering(Player *p, Session *s)
             LOGI("buffering end (cache %.1fs)", ahead);
             send_state(p);
         }
-    } else if (!s->demux_eof && ahead < 0.4 && frame_queue_size(&s->frameq) <= 1) {
+    } else if (!s->demux_eof && ahead < 1.0 && frame_queue_size(&s->frameq) <= 2) {
         p->buffering = 1;
         LOGI("buffering start (cache %.1fs)", ahead);
         send_state(p);
