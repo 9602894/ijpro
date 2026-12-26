@@ -2161,12 +2161,13 @@ static int run_main_loop(Player *p)
             int64_t now3 = now_ms();
             if (s && now3 - status_log_ms >= 5000) {
                 status_log_ms = now3;
-                LOGI("status: loaded=%d buffering=%d started=%d cache %.1fs frames %d vq %lldKB aq %lldKB time %.1f rendered %ld decoded %ld",
+                LOGI("status: loaded=%d buffering=%d started=%d cache %.1fs frames %d vq %lldKB aq %lldKB time %.1f clock %.1f rendered %ld decoded %ld",
                      p->loaded, p->buffering, p->playback_started,
                      cache_time(p, s), frame_queue_size(&s->frameq),
                      (long long)(packet_queue_bytes(&s->videoq) / 1024),
                      (long long)(packet_queue_bytes(&s->audioq) / 1024),
-                     p->current_time, p->frames_rendered, p->frames_decoded);
+                     p->current_time, s ? master_clock(p, s) : -1,
+                     p->frames_rendered, p->frames_decoded);
             }
         }
 
@@ -2258,7 +2259,7 @@ int main(int argc, char **argv)
         }
     }
 
-    av_log_set_level(AV_LOG_ERROR);
+    av_log_set_level(AV_LOG_QUIET); /* own logs only; FFmpeg spam froze Electron main */
     SDL_SetMainReady();
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_TIMER) < 0) {
         LOGE("SDL_Init failed: %s", SDL_GetError());
@@ -2343,7 +2344,7 @@ int main(int argc, char **argv)
                 if (SDL_GetRenderDriverInfo(d, &info) == 0 &&
                     strcmp(info.name, pref[i]) == 0) {
                     p->renderer = SDL_CreateRenderer(p->window, d,
-                                                     SDL_RENDERER_PRESENTVSYNC);
+                                                     0 /* no vsync: child-window Present blocks */);
                     if (p->renderer)
                         LOGI("renderer: %s", info.name);
                     break;
@@ -2353,7 +2354,7 @@ int main(int argc, char **argv)
     }
     if (!p->renderer) {
         p->renderer = SDL_CreateRenderer(p->window, -1,
-                                         SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+                                         SDL_RENDERER_ACCELERATED);
     }
     if (!p->renderer) {
         LOGW("accelerated renderer failed (%s), trying software", SDL_GetError());
