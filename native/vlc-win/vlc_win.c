@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <vlc/vlc.h>
+#include <winhttp.h>
 
 static HWND g_child, g_parent;
 static libvlc_instance_t *g_vlc;
@@ -43,10 +44,70 @@ static void send_state(void) {
     LeaveCriticalSection(&g_pipe_cs);
 }
 
+
+/* TS relay: VLC's own HTTP access only pulled 3-30KB/s from these
+ * sources (stats), while a plain large-buffer download is fast.
+ * Feed libVLC via media callbacks backed by WinHTTP. */
+typedef struct { HINTERNET ses, con, req; char url[4096]; volatile int stop; } Relay;
+static int relay_connect(Relay *r) {
+    wchar_t wurl[4096]; MultiByteToWideChar(CP_UTF8,0,r->url,-1,wurl,4096);
+    URL_COMPONENTS uc; memset(&uc,0,sizeof(uc)); uc.dwStructSize=sizeof(uc);
+    wchar_t host[512],path[3072];
+    uc.lpszHostName=host; uc.dwHostNameLength=512;
+    uc.lpszUrlPath=path; uc.dwUrlPathLength=3072;
+    if (!WinHttpCrackUrl(wurl,0,0,&uc)) return 0;
+    r->ses=WinHttpOpen(L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        WINHTTP_ACCESS_TYPE_NO_PROXY,NULL,NULL,0);
+    if (!r->ses) return 0;
+    DWORD bufsz=1048576;
+    WinHttpSetOption(r->ses,WINHTTP_OPTION_RECEIVE_BUFFER_SIZE,&bufsz,sizeof(bufsz));
+    r->con=WinHttpConnect(r->ses,host,uc.nPort,0);
+    if (!r->con) return 0;
+    DWORD flags=(uc.nScheme==INTERNET_SCHEME_HTTPS)?WINHTTP_FLAG_SECURE:0;
+    r->req=WinHttpOpenRequest(r->con,L"GET",path,NULL,NULL,NULL,flags);
+    if (!r->req) return 0;
+    if (!WinHttpSendRequest(r->req,WINHTTP_NO_ADDITIONAL_HEADERS,0,NULL,0,0,0)) return 0;
+    if (!WinHttpReceiveResponse(r->req,NULL)) return 0;
+    return 1;
+}
+static int relay_open(void *opaque, void **datap, uint64_t *sizep) {
+    Relay *r=calloc(1,sizeof(Relay));
+    snprintf(r->url,sizeof(r->url),"%s",(const char*)opaque);
+    if (!relay_connect(r)) { logmsg("relay connect failed"); free(r); return -1; }
+    logmsg("relay connected");
+    *datap=r; *sizep=(uint64_t)-1; return 0;
+}
+static ssize_t relay_read(void *data, unsigned char *buf, size_t len) {
+    Relay *r=data; DWORD got=0;
+    if (WinHttpReadData(r->req,buf,(DWORD)len,&got) && got>0) return got;
+    /* reconnect once */
+    logmsg("relay reconnect");
+    if (r->req) WinHttpCloseHandle(r->req);
+    if (r->con) WinHttpCloseHandle(r->con);
+    if (r->ses) WinHttpCloseHandle(r->ses);
+    r->req=r->con=r->ses=NULL;
+    if (!relay_connect(r)) return 0;
+    got=0;
+    if (WinHttpReadData(r->req,buf,(DWORD)len,&got)) return got;
+    return 0;
+}
+static int relay_seek(void *data, uint64_t off) { (void)data;(void)off; return -1; }
+static void relay_close(void *data) {
+    Relay *r=data;
+    if (r->req) WinHttpCloseHandle(r->req);
+    if (r->con) WinHttpCloseHandle(r->con);
+    if (r->ses) WinHttpCloseHandle(r->ses);
+    free(r);
+}
+
 static void play_url(const char *url) {
     snprintf(g_url, sizeof(g_url), "%s", url);
     g_started = 0;
-    libvlc_media_t *m = libvlc_media_new_location(g_vlc, url);
+    libvlc_media_t *m;
+    if (!strstr(url, ".m3u8") && strncmp(url, "http", 4) == 0)
+        m = libvlc_media_new_callbacks(g_vlc, relay_open, relay_read, relay_seek, relay_close, (void*)g_url);
+    else
+        m = libvlc_media_new_location(g_vlc, url);
     /* Live profile: hw decode, low caching, no clock sync stalls */
     libvlc_media_add_option(m, ":avcodec-hw=d3d11va");
     if (strstr(url, ".m3u8")) {
