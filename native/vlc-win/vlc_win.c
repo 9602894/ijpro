@@ -60,8 +60,6 @@ static int relay_connect(Relay *r) {
     r->ses=WinHttpOpen(L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         WINHTTP_ACCESS_TYPE_NO_PROXY,NULL,NULL,0);
     if (!r->ses) return 0;
-    DWORD bufsz=1048576;
-    WinHttpSetOption(r->ses,WINHTTP_OPTION_RECEIVE_BUFFER_SIZE,&bufsz,sizeof(bufsz));
     r->con=WinHttpConnect(r->ses,host,uc.nPort,0);
     if (!r->con) return 0;
     DWORD flags=(uc.nScheme==INTERNET_SCHEME_HTTPS)?WINHTTP_FLAG_SECURE:0;
