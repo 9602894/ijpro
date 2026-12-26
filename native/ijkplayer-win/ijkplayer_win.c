@@ -1892,7 +1892,8 @@ static void update_buffering(Player *p, Session *s)
         double target = p->playback_started ? REBUFFER_SECONDS : PREBUFFER_SECONDS;
         /* A realtime TS source may never run far ahead; also start when
          * enough decoded frames are queued. */
-        if (ahead >= target || frame_queue_size(&s->frameq) >= 6 || s->demux_eof) {
+        if (ahead >= target || frame_queue_size(&s->frameq) >= 6 || s->demux_eof ||
+            (frame_queue_size(&s->frameq) > 0 && s->audio_pcm.bytes > AUDIO_BYTES_PER_SEC)) {
             p->buffering = 0;
             LOGI("buffering end (cache %.1fs)", ahead);
             send_state(p);
@@ -1968,6 +1969,21 @@ static void display_step(Player *p)
             return;
         }
         double diff = vf->pts - clock;
+        if (diff > 3.0) {
+            /* Audio clock base does not match video pts (some TS sources):
+             * waiting would freeze on "buffering" forever. Render now and
+             * let framedrop/audio catch up. */
+            LOGW("av sync recovery: frame pts %.2f clock %.2f", vf->pts, clock);
+            render_frame(p, vf->frame);
+            p->current_time = vf->pts;
+            if (!p->playback_started) {
+                p->playback_started = 1;
+                p->reconnect_failures = 0;
+                send_state(p);
+            }
+            frame_queue_pop_head(&s->frameq);
+            return;
+        }
         if (diff > 0.04)
             return; /* frame is early; wait */
         if (diff < -0.12 && frame_queue_size(&s->frameq) > 1) {
@@ -1979,6 +1995,7 @@ static void display_step(Player *p)
         if (!p->playback_started) {
             p->playback_started = 1;
             p->reconnect_failures = 0;
+            LOGI("first frame rendered pts %.2f clock %.2f", vf->pts, clock);
             send_state(p);
         }
         frame_queue_pop_head(&s->frameq);
@@ -2044,6 +2061,19 @@ static int run_main_loop(Player *p)
         }
         display_step(p);
         maybe_reconnect(p);
+        {
+            static int64_t status_log_ms = 0;
+            int64_t now3 = now_ms();
+            if (s && now3 - status_log_ms >= 5000) {
+                status_log_ms = now3;
+                LOGI("status: loaded=%d buffering=%d started=%d cache %.1fs frames %d vq %lldKB aq %lldKB time %.1f",
+                     p->loaded, p->buffering, p->playback_started,
+                     cache_time(p, s), frame_queue_size(&s->frameq),
+                     (long long)(packet_queue_bytes(&s->videoq) / 1024),
+                     (long long)(packet_queue_bytes(&s->audioq) / 1024),
+                     p->current_time);
+            }
+        }
 
         /* cache speed estimate, 1 s window */
         int64_t now = now_ms();
