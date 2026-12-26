@@ -49,8 +49,8 @@ static void play_url(const char *url) {
     libvlc_media_t *m = libvlc_media_new_location(g_vlc, url);
     /* Live profile: hw decode, low caching, no clock sync stalls */
     libvlc_media_add_option(m, ":avcodec-hw=d3d11va");
-    libvlc_media_add_option(m, ":network-caching=1000");
-    libvlc_media_add_option(m, ":live-caching=1000");
+    libvlc_media_add_option(m, ":network-caching=3000");
+    libvlc_media_add_option(m, ":live-caching=3000");
     libvlc_media_add_option(m, ":clock-jitter=0");
     libvlc_media_add_option(m, ":clock-synchro=0");
     libvlc_media_add_option(m, ":http-user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
@@ -162,7 +162,7 @@ int main(int argc, char **argv) {
     char b[256]; snprintf(b, sizeof(b), "embedded as child window rect %d,%d %dx%d", x, y, w, h); logmsg(b);
 
     const char *vlc_args[] = {"--no-video-title-show", "--avcodec-hw=d3d11va",
-        "--network-caching=1000", "--live-caching=1000", "--clock-jitter=0",
+        "--network-caching=3000", "--live-caching=3000", "--clock-jitter=0",
         "--clock-synchro=0", "--quiet"};
     g_vlc = libvlc_new(sizeof(vlc_args) / sizeof(*vlc_args), vlc_args);
     if (!g_vlc) { logmsg("libvlc_new failed"); return 1; }
