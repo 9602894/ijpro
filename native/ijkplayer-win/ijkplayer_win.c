@@ -100,7 +100,7 @@ typedef void *HWND; /* syntax-check stub on non-Windows */
 #define AUDIO_SAMPLE_RATE 48000
 #define AUDIO_CHANNELS 2
 #define AUDIO_BYTES_PER_SEC (AUDIO_SAMPLE_RATE * AUDIO_CHANNELS * 2) /* S16 */
-#define PACKET_QUEUE_MAX_BYTES (64 * 1024 * 1024) /* max-buffer-size */
+#define PACKET_QUEUE_MAX_BYTES (15 * 1024 * 1024) /* tvbox max-buffer-size */ /* max-buffer-size */
 #define VIDEO_FRAME_QUEUE_MAX 24
 #define PREBUFFER_SECONDS 4.0   /* packet-buffering: initial cache target */
 #define REBUFFER_SECONDS 3.0    /* packet-buffering: resume threshold */
@@ -437,6 +437,7 @@ typedef struct Player {
     /* audio clock: pts of the sample currently leaving the speakers */
     SDL_mutex *clock_mutex;
     double audio_clock;      /* seconds, -1 unknown */
+    double clock_offset;     /* A/V pts epoch rebase (some TS sources) */
     int64_t audio_clock_wall_ms;
     double wall_clock_start; /* for streams without audio */
     int64_t wall_clock_start_ms;
@@ -516,7 +517,7 @@ static double master_clock(Player *p, Session *s)
 {
     if (s && s->audio_stream >= 0) {
         SDL_LockMutex(p->clock_mutex);
-        double c = p->audio_clock;
+        double c = p->audio_clock + p->clock_offset;
         int64_t wall = p->audio_clock_wall_ms;
         SDL_UnlockMutex(p->clock_mutex);
         if (c < 0)
@@ -541,6 +542,7 @@ static void reset_clocks(Player *p)
 {
     SDL_LockMutex(p->clock_mutex);
     p->audio_clock = -1;
+    p->clock_offset = 0;
     p->audio_clock_wall_ms = now_ms();
     SDL_UnlockMutex(p->clock_mutex);
     p->wall_clock_start = -1;
@@ -1977,11 +1979,6 @@ static void display_step(Player *p)
     Session *s = p->session;
     if (!s || p->buffering || p->user_paused)
         return;
-    /* max-fps=30 (tvbox09081 profile): cap presentation rate */
-    static int64_t last_present_ms = 0;
-    if (now_ms() - last_present_ms < 33)
-        return;
-    last_present_ms = now_ms();
     double clock = master_clock(p, s);
     for (;;) {
         VideoFrame *vf = frame_queue_peek(&s->frameq);
@@ -2019,6 +2016,15 @@ static void display_step(Player *p)
             }
             frame_queue_pop_head(&s->frameq);
             return;
+        }
+        if (diff < -3.0) {
+            /* Audio clock epoch far ahead of video pts (seen: 41 s on TS
+             * sources): framedrop would discard everything forever.
+             * Rebase the clock onto the video timeline. */
+            LOGW("av sync rebase: frame pts %.2f clock %.2f", vf->pts, clock);
+            p->clock_offset += diff;
+            clock += diff;
+            diff = 0;
         }
         if (diff > 0.04)
             return; /* frame is early; wait */
@@ -2065,14 +2071,16 @@ static int run_main_loop(Player *p)
 
 #ifdef _WIN32
         if (p->child_hwnd && p->parent_hwnd) {
-            if (p->has_rect) {
+            static int64_t last_rect_ms = 0;
+            if (p->has_rect && now_ms() - last_rect_ms >= 100) {
+                last_rect_ms = now_ms();
                 RECT cc;
                 GetClientRect(p->child_hwnd, &cc);
                 POINT pt = {0, 0};
                 ClientToScreen(p->child_hwnd, &pt);
                 ScreenToClient(p->parent_hwnd, &pt);
-                if (pt.x != p->rect_x || pt.y != p->rect_y ||
-                    cc.right != p->rect_w || cc.bottom != p->rect_h)
+                if (abs(pt.x - p->rect_x) > 2 || abs(pt.y - p->rect_y) > 2 ||
+                    abs((int)cc.right - p->rect_w) > 2 || abs((int)cc.bottom - p->rect_h) > 2)
                     SetWindowPos(p->child_hwnd, HWND_TOP,
                                  p->rect_x, p->rect_y, p->rect_w, p->rect_h,
                                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -2177,6 +2185,7 @@ int main(int argc, char **argv)
     p->pipe_write_mutex = SDL_CreateMutex();
     SDL_LockMutex(p->clock_mutex);
     p->audio_clock = -1;
+    p->clock_offset = 0;
     SDL_UnlockMutex(p->clock_mutex);
 
     char initial_url[4096] = {0};
@@ -2211,6 +2220,7 @@ int main(int argc, char **argv)
         }
     }
 
+    av_log_set_level(AV_LOG_ERROR);
     SDL_SetMainReady();
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_TIMER) < 0) {
         LOGE("SDL_Init failed: %s", SDL_GetError());
@@ -2266,8 +2276,7 @@ int main(int argc, char **argv)
         SetWindowPos(p->child_hwnd, p->has_rect ? HWND_TOP : HWND_BOTTOM,
                      cx, cy, cw, ch,
                      SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-        LOGI("embedded as child window %dx%d", (int)(rc.right - rc.left),
-             (int)(rc.bottom - rc.top));
+        LOGI("embedded as child window rect %d,%d %dx%d", cx, cy, cw, ch);
 #else
         p->window = SDL_CreateWindowFrom((void *)p->wid);
 #endif

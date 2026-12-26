@@ -108,10 +108,22 @@ export class IjkController {
       this.log.i(`ijk: 进程退出 code=${String(code)}`);
       if (session === this.session) this.markExited();
     });
+    // 内核 stderr 限流：解码警告可能每秒上百行，逐行同步写日志会堵死主进程（未响应）
+    let logWindowStart = 0;
+    let logCount = 0;
+    let logDropped = 0;
     const onOut = (chunk: Buffer): void => {
       for (const line of String(chunk).split(/\r?\n/)) {
         const s = line.trim();
-        if (s) this.log.w(`ijk: ${s.slice(0, 200)}`);
+        if (!s) continue;
+        const now = Date.now();
+        if (now - logWindowStart >= 1000) {
+          if (logDropped > 0) this.log.w(`ijk: （省略 ${logDropped} 行内核日志）`);
+          logWindowStart = now; logCount = 0; logDropped = 0;
+        }
+        if (logCount >= 20) { logDropped++; continue; }
+        logCount++;
+        this.log.w(`ijk: ${s.slice(0, 200)}`);
       }
     };
     proc.stdout?.on('data', onOut);
