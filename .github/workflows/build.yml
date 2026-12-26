@@ -475,17 +475,17 @@ jobs:
       # ==================================================================
       # 8b. 构建 ijkplayer 直播内核 -> resources/ijkplayer/
       # ==================================================================
-      - name: Build ijkplayer live kernel
+      - name: Build libVLC live kernel
         if: github.event.inputs.action != 'delete-only'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          ./native/ijkplayer-win/build.ps1
-          if ($LASTEXITCODE -ne 0) { throw "ijkplayer build failed: $LASTEXITCODE" }
-          if (-not (Test-Path "resources/ijkplayer/ijkplayer-win.exe")) {
-            throw "resources/ijkplayer/ijkplayer-win.exe missing after build"
+          ./native/vlc-win/build.ps1
+          if ($LASTEXITCODE -ne 0) { throw "vlc build failed: $LASTEXITCODE" }
+          if (-not (Test-Path "resources/vlcplayer/vlc-win.exe")) {
+            throw "resources/vlcplayer/vlc-win.exe missing after build"
           }
-          Get-ChildItem resources/ijkplayer | Format-Table Name, Length
+          Get-ChildItem resources/vlcplayer | Format-Table Name, Length
 
       - name: Package with electron-builder
         if: github.event.inputs.action != 'delete-only'
