@@ -1,0 +1,8 @@
+ijkplayer-win is licensed under the GNU Lesser General Public License,
+version 2.1 or later (LGPL-2.1-or-later), consistent with ijkplayer.
+
+Full text: https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
+
+Runtime dependencies keep their own licenses:
+- FFmpeg (BtbN GPL shared build): GPL, see https://ffmpeg.org/legal.html
+- SDL2: zlib license, see https://www.libsdl.org/license.php

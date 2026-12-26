@@ -1,0 +1,55 @@
+name: Build ijkplayer-win
+
+# Builds ijkplayer-win.exe on a Windows runner and uploads it with its
+# runtime DLLs as the "ijkplayer-win" artifact.
+# Download it from the run's Artifacts section.
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain versions
+        shell: pwsh
+        run: |
+          cmake --version
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vswhere) { & $vswhere -latest -property installationVersion }
+
+      # build.ps1 downloads FFmpeg win64 shared dev + SDL2-devel into
+      # third_party/, configures CMake, builds Release and stages
+      # exe + DLLs into dist/ijkplayer. Non-interactive; fails loudly.
+      - name: Download dependencies and build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./build.ps1 -OutputDir dist/ijkplayer
+          if ($LASTEXITCODE -ne 0) { throw "build.ps1 failed with exit code $LASTEXITCODE" }
+
+      - name: Verify staged output
+        shell: pwsh
+        run: |
+          Get-ChildItem dist/ijkplayer | Format-Table Name, Length
+          if (-not (Test-Path dist/ijkplayer/ijkplayer-win.exe)) {
+            throw 'ijkplayer-win.exe missing from staged output'
+          }
+          if (-not (Test-Path dist/ijkplayer/SDL2.dll)) {
+            throw 'SDL2.dll missing from staged output'
+          }
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ijkplayer-win
+          path: dist/ijkplayer/
+          if-no-files-found: error
