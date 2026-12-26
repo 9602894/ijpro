@@ -14,6 +14,7 @@
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { beijingDay } from '../../shared/time';
 
 /** 一条诊断事件（字段自由；建议带 `kind` / `stage` / `ok` / `ms` / `reason`） */
 export interface PlayDiagEvent {
@@ -71,7 +72,7 @@ let dirReady = false;
 export function logPlayDiag(ev: PlayDiagEvent): void {
   if (!sink) return; // 未注入（单测 / 未启动）→ 静默
   try {
-    const day = new Date().toISOString().slice(0, 10);
+    const day = beijingDay();
     const dir = sink.logDir();
     if (!dirReady || day !== lastDay) {
       mkdirSync(dir, { recursive: true });

@@ -10,6 +10,7 @@ import { client } from '../api/client';
 import { ipcInvoke } from '../api/ipc';
 import type { LiveGroup, LiveBean, LiveEpgEntry, EpgChannelRef, LiveSubscription } from '../../shared/types';
 import { splitLine } from '../../engine/live/LiveUtils';
+import { beijingTime } from '../../shared/time';
 import { sharedHlsPlaylistProbe, containerHintForUrl, isHlsProbeCandidate, resolveDirectPlaybackMode, type PlaybackMode } from '../live/livePlaybackProbe';
 
 // ============================================================================
@@ -24,7 +25,7 @@ function tsDiagSafeJson(v: unknown): string {
   } catch { return String(v); }
 }
 function tsDiag(tag: string, payload?: unknown): void {
-  const ts = new Date().toISOString().slice(11, 23);
+  const ts = beijingTime();
   const line = payload === undefined ? `[TS-DIAG ${ts}] ${tag}` : `[TS-DIAG ${ts}] ${tag} ${tsDiagSafeJson(payload)}`;
   tsDiagBuffer.push(line);
   if (tsDiagBuffer.length > TS_DIAG_MAX) tsDiagBuffer.shift();

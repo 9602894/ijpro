@@ -61,6 +61,7 @@
 
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavformat/avio.h>
 #include <libavutil/avutil.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/hwcontext.h>
@@ -86,6 +87,7 @@
 #endif
 #include <windows.h>
 #define strncasecmp _strnicmp
+#define strtok_r strtok_s
 #else
 #include <strings.h>
 typedef void *HWND; /* syntax-check stub on non-Windows */
@@ -473,6 +475,8 @@ struct Session {
     char open_error[256];
 
     AVFormatContext *fmt;
+    struct HlsInput *hls;   /* parallel HLS fetcher (HLS only) */
+    AVIOContext *avio;      /* custom IO over the fetcher */
     int video_stream, audio_stream;
     AVCodecContext *vdec, *adec;
     AVBufferRef *hw_device_ctx;
@@ -933,6 +937,353 @@ static AVCodecContext *open_decoder(Session *s, int stream_index, int is_video)
     return ctx;
 }
 
+/* ------------------------------------------------------------------ */
+/* Parallel HLS segment fetcher                                       */
+/*                                                                    */
+/* Many live CDNs throttle each TCP connection (measured on a real    */
+/* source: ~66 KB/s single connection vs ~485 KB/s over 5 parallel),  */
+/* while the stream itself is 1080p50 at ~8.9 Mbps. FFmpeg's HLS     */
+/* demuxer downloads segments sequentially on one connection and can  */
+/* never keep up. So for HLS we fetch the playlist ourselves and      */
+/* download segments with several workers in parallel, serving the    */
+/* concatenated TS bytes to libavformat through a custom AVIO.        */
+/* ------------------------------------------------------------------ */
+
+#define HLS_WORKERS 8
+#define HLS_WINDOW 16 /* max segments downloading/queued ahead of reader */
+
+typedef struct HlsSeg {
+    char *url;
+    uint8_t *buf;
+    size_t len, cap;
+    int started;
+    int done;
+    int error;
+} HlsSeg;
+
+struct HlsInput {
+    Player *player;
+    Session *session;
+    char playlist_url[4096];
+    SDL_mutex *mutex;
+    SDL_cond *cond;
+    HlsSeg **segs;
+    int nsegs, capsegs;
+    int64_t read_idx; /* segment index the AVIO reader is consuming */
+    size_t read_off;
+    volatile int abort;
+    int playlist_ok;
+    SDL_Thread *playlist_thread;
+    SDL_Thread *workers[HLS_WORKERS];
+};
+typedef struct HlsInput HlsInput;
+
+static char *xstrdup(const char *s)
+{
+    size_t n = strlen(s) + 1;
+    char *r = (char *)malloc(n);
+    if (r)
+        memcpy(r, s, n);
+    return r;
+}
+
+/* Resolve a possibly-relative segment URI against the playlist URL. */
+static void hls_resolve_url(const char *base, const char *rel, char *out, size_t out_size)
+{
+    if (strncmp(rel, "http://", 7) == 0 || strncmp(rel, "https://", 8) == 0) {
+        snprintf(out, out_size, "%s", rel);
+        return;
+    }
+    const char *scheme_end = strstr(base, "://");
+    const char *host = scheme_end ? scheme_end + 3 : base;
+    const char *path = strchr(host, '/');
+    if (rel[0] == '/' && rel[1] == '/') {
+        snprintf(out, out_size, "%.*s:%s", (int)(scheme_end - base), base, rel);
+        return;
+    }
+    if (rel[0] == '/') {
+        snprintf(out, out_size, "%.*s%s", (int)((path ? path : host + strlen(host)) - base),
+                 base, rel);
+        return;
+    }
+    const char *slash = strrchr(base, '/');
+    if (slash)
+        snprintf(out, out_size, "%.*s/%s", (int)(slash - base), base, rel);
+    else
+        snprintf(out, out_size, "%s", rel);
+}
+
+/* Download a small text resource (the playlist) via libavformat's AVIO. */
+static char *hls_fetch_text(HlsInput *h, const char *url)
+{
+    Player *p = h->player;
+    AVDictionary *opts = NULL;
+    av_dict_set(&opts, "rw_timeout", "10000000", 0);
+    if (p->user_agent[0])
+        av_dict_set(&opts, "user_agent", p->user_agent, 0);
+    if (p->referer[0]) {
+        char headers[1200];
+        snprintf(headers, sizeof(headers), "Referer: %s\r\n", p->referer);
+        av_dict_set(&opts, "headers", headers, 0);
+    }
+    AVIOInterruptCB int_cb = {interrupt_cb, h->session};
+    AVIOContext *io = NULL;
+    int ret = avio_open2(&io, url, AVIO_FLAG_READ, &int_cb, &opts);
+    av_dict_free(&opts);
+    if (ret < 0)
+        return NULL;
+    size_t cap = 65536, len = 0;
+    char *buf = (char *)malloc(cap);
+    if (!buf) {
+        avio_closep(&io);
+        return NULL;
+    }
+    for (;;) {
+        if (len + 8192 >= cap) {
+            cap *= 2;
+            char *nb = (char *)realloc(buf, cap);
+            if (!nb) {
+                free(buf);
+                avio_closep(&io);
+                return NULL;
+            }
+            buf = nb;
+        }
+        int n = avio_read(io, (unsigned char *)buf + len, 8192);
+        if (n <= 0)
+            break;
+        len += (size_t)n;
+        if (len > 4 * 1024 * 1024)
+            break;
+    }
+    avio_closep(&io);
+    buf[len] = '\0';
+    return buf;
+}
+
+static int hls_playlist_thread(void *arg)
+{
+    HlsInput *h = (HlsInput *)arg;
+    while (!h->abort && !h->player->quit) {
+        char *text = hls_fetch_text(h, h->playlist_url);
+        if (text) {
+            SDL_LockMutex(h->mutex);
+            char *save = NULL;
+            for (char *line = strtok_r(text, "\r\n", &save); line;
+                 line = strtok_r(NULL, "\r\n", &save)) {
+                while (*line == ' ' || *line == '\t')
+                    line++;
+                if (!*line || *line == '#')
+                    continue;
+                char abs_url[4096];
+                hls_resolve_url(h->playlist_url, line, abs_url, sizeof(abs_url));
+                int known = 0;
+                for (int i = 0; i < h->nsegs; i++) {
+                    if (h->segs[i] && strcmp(h->segs[i]->url, abs_url) == 0) {
+                        known = 1;
+                        break;
+                    }
+                }
+                if (known)
+                    continue;
+                if (h->nsegs >= h->capsegs) {
+                    int ncap = h->capsegs ? h->capsegs * 2 : 64;
+                    HlsSeg **ns = (HlsSeg **)realloc(h->segs, (size_t)ncap * sizeof(HlsSeg *));
+                    if (!ns)
+                        break;
+                    h->segs = ns;
+                    h->capsegs = ncap;
+                }
+                HlsSeg *seg = (HlsSeg *)calloc(1, sizeof(HlsSeg));
+                if (!seg)
+                    break;
+                seg->url = xstrdup(abs_url);
+                h->segs[h->nsegs++] = seg;
+            }
+            if (!h->playlist_ok && h->nsegs > 0) {
+                h->playlist_ok = 1;
+                /* Start a few segments behind the edge for prebuffer. */
+                h->read_idx = h->nsegs > 3 ? h->nsegs - 3 : 0;
+                LOGI("hls parallel: playlist ok, %d segments, start at %lld",
+                     h->nsegs, (long long)h->read_idx);
+            }
+            SDL_CondBroadcast(h->cond);
+            SDL_UnlockMutex(h->mutex);
+            free(text);
+        } else {
+            LOGW("hls parallel: playlist fetch failed, retrying");
+        }
+        for (int i = 0; i < 15 && !h->abort; i++)
+            SDL_Delay(100);
+    }
+    return 0;
+}
+
+static int hls_worker_thread(void *arg)
+{
+    HlsInput *h = (HlsInput *)arg;
+    Player *p = h->player;
+    while (!h->abort && !p->quit) {
+        HlsSeg *seg = NULL;
+        SDL_LockMutex(h->mutex);
+        for (;;) {
+            if (h->abort) {
+                SDL_UnlockMutex(h->mutex);
+                return 0;
+            }
+            for (int64_t i = h->read_idx; i < h->nsegs && i < h->read_idx + HLS_WINDOW; i++) {
+                if (h->segs[i] && !h->segs[i]->started) {
+                    seg = h->segs[i];
+                    seg->started = 1;
+                    break;
+                }
+            }
+            if (seg)
+                break;
+            SDL_CondWaitTimeout(h->cond, h->mutex, 500);
+        }
+        SDL_UnlockMutex(h->mutex);
+
+        AVDictionary *opts = NULL;
+        av_dict_set(&opts, "rw_timeout", "20000000", 0);
+        if (p->user_agent[0])
+            av_dict_set(&opts, "user_agent", p->user_agent, 0);
+        if (p->referer[0]) {
+            char headers[1200];
+            snprintf(headers, sizeof(headers), "Referer: %s\r\n", p->referer);
+            av_dict_set(&opts, "headers", headers, 0);
+        }
+        AVIOInterruptCB int_cb = {interrupt_cb, h->session};
+        AVIOContext *io = NULL;
+        int ret = avio_open2(&io, seg->url, AVIO_FLAG_READ, &int_cb, &opts);
+        av_dict_free(&opts);
+        if (ret < 0) {
+            char buf[128];
+            av_strerror(ret, buf, sizeof(buf));
+            LOGW("hls parallel: segment open failed: %s", buf);
+            SDL_LockMutex(h->mutex);
+            seg->error = 1;
+            seg->done = 1;
+            SDL_CondBroadcast(h->cond);
+            SDL_UnlockMutex(h->mutex);
+            continue;
+        }
+        uint8_t chunk[65536];
+        for (;;) {
+            int n = avio_read(io, chunk, sizeof(chunk));
+            if (n <= 0)
+                break;
+            SDL_LockMutex(h->mutex);
+            if (seg->len + (size_t)n > seg->cap) {
+                size_t ncap = seg->cap ? seg->cap : 262144;
+                while (ncap < seg->len + (size_t)n)
+                    ncap *= 2;
+                uint8_t *nb = (uint8_t *)realloc(seg->buf, ncap);
+                if (!nb) {
+                    seg->error = 1;
+                    SDL_CondBroadcast(h->cond);
+                    SDL_UnlockMutex(h->mutex);
+                    break;
+                }
+                seg->buf = nb;
+                seg->cap = ncap;
+            }
+            memcpy(seg->buf + seg->len, chunk, (size_t)n);
+            seg->len += (size_t)n;
+            p->bytes_read_total += n;
+            SDL_CondBroadcast(h->cond);
+            SDL_UnlockMutex(h->mutex);
+            if (h->abort)
+                break;
+        }
+        avio_closep(&io);
+        SDL_LockMutex(h->mutex);
+        seg->done = 1;
+        SDL_CondBroadcast(h->cond);
+        SDL_UnlockMutex(h->mutex);
+    }
+    return 0;
+}
+
+/* AVIO read callback: serve concatenated segment bytes in order. */
+static int hls_read_packet(void *opaque, uint8_t *buf, int buf_size)
+{
+    HlsInput *h = (HlsInput *)opaque;
+    SDL_LockMutex(h->mutex);
+    for (;;) {
+        if (h->abort || h->player->quit || h->session->abort) {
+            SDL_UnlockMutex(h->mutex);
+            return AVERROR_EXIT;
+        }
+        if (h->read_idx < h->nsegs) {
+            HlsSeg *seg = h->segs[h->read_idx];
+            if (seg && seg->len > h->read_off) {
+                size_t avail = seg->len - h->read_off;
+                size_t take = avail < (size_t)buf_size ? avail : (size_t)buf_size;
+                memcpy(buf, seg->buf + h->read_off, take);
+                h->read_off += take;
+                SDL_UnlockMutex(h->mutex);
+                return (int)take;
+            }
+            if (seg && seg->done) {
+                /* Segment fully consumed (or failed): move on. */
+                free(seg->buf);
+                free(seg->url);
+                free(seg);
+                h->segs[h->read_idx] = NULL;
+                h->read_idx++;
+                h->read_off = 0;
+                SDL_CondBroadcast(h->cond);
+                continue;
+            }
+        }
+        SDL_CondWaitTimeout(h->cond, h->mutex, 500);
+    }
+}
+
+static HlsInput *hls_input_create(Player *p, Session *s, const char *url)
+{
+    HlsInput *h = (HlsInput *)calloc(1, sizeof(HlsInput));
+    if (!h)
+        return NULL;
+    h->player = p;
+    h->session = s;
+    snprintf(h->playlist_url, sizeof(h->playlist_url), "%s", url);
+    h->mutex = SDL_CreateMutex();
+    h->cond = SDL_CreateCond();
+    h->playlist_thread = SDL_CreateThread(hls_playlist_thread, "ijk-hls-list", h);
+    for (int i = 0; i < HLS_WORKERS; i++)
+        h->workers[i] = SDL_CreateThread(hls_worker_thread, "ijk-hls-dl", h);
+    return h;
+}
+
+static void hls_input_destroy(HlsInput *h)
+{
+    if (!h)
+        return;
+    h->abort = 1;
+    SDL_LockMutex(h->mutex);
+    SDL_CondBroadcast(h->cond);
+    SDL_UnlockMutex(h->mutex);
+    if (h->playlist_thread)
+        SDL_WaitThread(h->playlist_thread, NULL);
+    for (int i = 0; i < HLS_WORKERS; i++) {
+        if (h->workers[i])
+            SDL_WaitThread(h->workers[i], NULL);
+    }
+    for (int i = 0; i < h->nsegs; i++) {
+        if (h->segs[i]) {
+            free(h->segs[i]->buf);
+            free(h->segs[i]->url);
+            free(h->segs[i]);
+        }
+    }
+    free(h->segs);
+    SDL_DestroyCond(h->cond);
+    SDL_DestroyMutex(h->mutex);
+    free(h);
+}
+
 static int session_open(Session *s)
 {
     Player *p = s->player;
@@ -944,8 +1295,8 @@ static int session_open(Session *s)
 
     AVDictionary *opts = NULL;
     /* Live startup: probe less than VOD defaults (ijkplayer analyzeduration) */
-    av_dict_set(&opts, "analyzeduration", "2000000", 0);
-    av_dict_set(&opts, "probesize", "2097152", 0);
+    av_dict_set(&opts, "analyzeduration", "5000000", 0);
+    av_dict_set(&opts, "probesize", "5242880", 0);
     av_dict_set(&opts, "rw_timeout", "15000000", 0); /* 15 s socket timeout */
     av_dict_set(&opts, "reconnect", "1", 0);
     av_dict_set(&opts, "reconnect_delay_max", "5", 0);
@@ -963,7 +1314,41 @@ static int session_open(Session *s)
         av_dict_set(&opts, "headers", headers, 0);
     }
 
-    int ret = avformat_open_input(&s->fmt, s->url, NULL, &opts);
+    int ret;
+    if (url_is_hls(s->url)) {
+        /* Parallel segment download (see HlsInput above): FFmpeg's own
+         * HLS demuxer is single-connection and starves on throttled CDNs. */
+        s->hls = hls_input_create(p, s, s->url);
+        if (!s->hls) {
+            av_dict_free(&opts);
+            snprintf(s->open_error, sizeof(s->open_error), "out of memory");
+            return -1;
+        }
+        int64_t deadline = now_ms() + 12000;
+        while (!s->hls->playlist_ok && !s->abort && !p->quit && now_ms() < deadline)
+            SDL_Delay(50);
+        if (!s->hls->playlist_ok) {
+            av_dict_free(&opts);
+            snprintf(s->open_error, sizeof(s->open_error),
+                     "playlist fetch failed (network or 403)");
+            LOGE("%s (%.160s)", s->open_error, s->url);
+            return -1;
+        }
+        uint8_t *avio_buf = (uint8_t *)av_malloc(65536);
+        s->avio = avio_alloc_context(avio_buf, 65536, 0, s->hls,
+                                     hls_read_packet, NULL, NULL);
+        if (!s->avio) {
+            av_dict_free(&opts);
+            snprintf(s->open_error, sizeof(s->open_error), "out of memory");
+            return -1;
+        }
+        s->fmt->pb = s->avio;
+        s->fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
+        const AVInputFormat *iformat = av_find_input_format("mpegts");
+        ret = avformat_open_input(&s->fmt, NULL, iformat, &opts);
+    } else {
+        ret = avformat_open_input(&s->fmt, s->url, NULL, &opts);
+    }
     av_dict_free(&opts);
     if (ret < 0) {
         char buf[256];
@@ -1323,6 +1708,12 @@ static void session_destroy(Session *s)
     if (!s)
         return;
     s->abort = 1;
+    if (s->hls) {
+        s->hls->abort = 1;
+        SDL_LockMutex(s->hls->mutex);
+        SDL_CondBroadcast(s->hls->cond);
+        SDL_UnlockMutex(s->hls->mutex);
+    }
     packet_queue_abort(&s->videoq);
     packet_queue_abort(&s->audioq);
     frame_queue_abort(&s->frameq);
@@ -1350,6 +1741,12 @@ static void session_destroy(Session *s)
         av_buffer_unref(&s->hw_device_ctx);
     if (s->fmt)
         avformat_close_input(&s->fmt);
+    if (s->avio) {
+        av_freep(&s->avio->buffer);
+        avio_context_free(&s->avio);
+    }
+    if (s->hls)
+        hls_input_destroy(s->hls);
     packet_queue_destroy(&s->videoq);
     packet_queue_destroy(&s->audioq);
     frame_queue_destroy(&s->frameq);
@@ -1717,6 +2114,8 @@ int main(int argc, char **argv)
             p->volume = v < 0 ? 0 : (v > 100 ? 1 : v / 100.0);
         } else if (strncmp(a, "--user-agent=", 13) == 0)
             snprintf(p->user_agent, sizeof(p->user_agent), "%s", a + 13);
+        else if (strncmp(a, "--fit=", 6) == 0)
+            snprintf(p->fit, sizeof(p->fit), "%s", a + 6);
         else if (strncmp(a, "--referer=", 10) == 0)
             snprintf(p->referer, sizeof(p->referer), "%s", a + 10);
         else if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {

@@ -3,12 +3,13 @@ import type { Logger } from '../../shared/types';
 import { logsDir } from './paths';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { beijingDay, formatBeijing } from '../../shared/time';
 
 mkdirSync(logsDir(), { recursive: true });
-const logFile = join(logsDir(), `app-${new Date().toISOString().slice(0, 10)}.log`);
+const logFile = join(logsDir(), `app-${beijingDay()}.log`);
 
 function stamp(level: string, t: string): string {
-  return `${new Date().toISOString()} [${level}] ${t}`;
+  return `${formatBeijing()} [${level}] ${t}`;
 }
 
 export const fileLogger: Logger = {
