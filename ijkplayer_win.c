@@ -81,7 +81,9 @@
 #include <string.h>
 
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
 #define strncasecmp _strnicmp
 #else
@@ -1088,13 +1090,11 @@ static AVFrame *convert_to_yuv420p(Session *s, AVFrame *in)
         return NULL;
     }
     if (src->format == AV_PIX_FMT_YUV420P) {
-        if (av_image_copy(out->data, out->linesize,
-                          (const uint8_t *const *)src->data, src->linesize,
-                          AV_PIX_FMT_YUV420P, src->width, src->height) < 0) {
-            av_frame_free(&out);
-            av_frame_free(&hw_sw);
-            return NULL;
-        }
+        /* av_image_copy returns void in some FFmpeg versions, int in
+         * others; ignore the result either way. */
+        av_image_copy(out->data, out->linesize,
+                      (const uint8_t *const *)src->data, src->linesize,
+                      AV_PIX_FMT_YUV420P, src->width, src->height);
     } else {
         s->sws = sws_getCachedContext(s->sws,
                                       src->width, src->height, (enum AVPixelFormat)src->format,
