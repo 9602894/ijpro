@@ -23,7 +23,7 @@ import { hwndOf } from './MpvController';
 import { initialKernelState } from './mpvCore';
 
 const CONNECT_TIMEOUT_MS = 15000; // 首次启动 DLL 加载/杀软扫描可能超过 6s
-const QUIT_GRACE_MS = 1500;
+const QUIT_GRACE_MS = 300;
 
 export class IjkController {
   private proc: ChildProcess | null = null;

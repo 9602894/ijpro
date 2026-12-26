@@ -796,7 +796,12 @@ static void handle_command(Player *p, const char *line)
             p->has_rect = 1;
         }
     } else if (strcmp(cmd, "quit") == 0) {
-        p->quit = 1;
+        /* Exit immediately: joining demux/decode threads blocked in
+         * network reads hung shutdown and kept audio playing after
+         * the live page closed. OS reclaims everything. */
+        if (p->audio_dev)
+            SDL_PauseAudioDevice(p->audio_dev, 1);
+        _exit(0);
     } else {
         LOGW("unknown cmd: %s", cmd);
     }
@@ -838,7 +843,7 @@ static int pipe_thread(void *arg)
         BOOL r = ReadFile(pipe, buf, sizeof(buf), &read, NULL);
         if (!r || read == 0) {
             LOGI("pipe disconnected, exiting");
-            break;
+            _exit(0);
         }
         for (DWORD i = 0; i < read; i++) {
             char c = buf[i];
@@ -1312,6 +1317,13 @@ static int session_open(Session *s)
     av_dict_set(&opts, "analyzeduration", "1000000", 0);
     av_dict_set(&opts, "probesize", "1048576", 0);
     av_dict_set(&opts, "rw_timeout", "15000000", 0); /* 15 s socket timeout */
+    av_dict_set(&opts, "buffer_size", "1048576", 0);
+    av_dict_set(&opts, "recv_buffer_size", "4194304", 0);
+    av_dict_set(&opts, "tcp_nodelay", "1", 0);
+    /* ijkplayer live profile (bilibili/ijkplayer community): */
+    av_dict_set(&opts, "fflags", "nobuffer+fastseek", 0);
+    av_dict_set(&opts, "flush_packets", "1", 0);
+    av_dict_set(&opts, "http-detect-range-support", "0", 0);
     av_dict_set(&opts, "reconnect", "1", 0);
     av_dict_set(&opts, "reconnect_delay_max", "5", 0);
     if (!url_is_hls(s->url)) {
