@@ -1306,7 +1306,7 @@ export default function LivePage() {
   // ★ 直播内核：ijk = ijkplayer-win 原生内核（独立播放器窗口渲染，默认）；
   //   html5 = 页面内 hls.js/mpegts.js。ijk 不可用时自动回落 html5。
   const [liveKernel, setLiveKernel] = useState<'ijk' | 'html5'>(() => {
-    try { return localStorage.getItem('winbox-live-kernel-v2') === 'ijk' ? 'ijk' : 'html5'; } catch { return 'html5'; }
+    try { return localStorage.getItem('winbox-live-kernel-v2') === 'html5' ? 'html5' : 'ijk'; } catch { return 'ijk'; }
   });
   const [ijkAvailable, setIjkAvailable] = useState<boolean | null>(null);
   useEffect(() => {
