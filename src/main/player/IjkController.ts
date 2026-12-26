@@ -44,7 +44,7 @@ export class IjkController {
     if (override && existsSync(override)) {
       return { available: true, path: override, source: 'override', note: '使用自定义路径' };
     }
-    const bundled = join(resourcesDir(), 'ijkplayer', 'ijkplayer-win.exe');
+    const bundled = join(resourcesDir(), 'vlcplayer', 'vlc-win.exe');
     if (existsSync(bundled)) {
       return { available: true, path: bundled, source: 'bundled', note: '使用随包内置构建（安装目录内）' };
     }
@@ -52,7 +52,7 @@ export class IjkController {
       available: false,
       path: '',
       source: 'none',
-      note: '未找到 ijkplayer-win.exe：请先运行 native/ijkplayer-win/build.ps1 构建并放入 resources/ijkplayer/',
+      note: '未找到 vlc-win.exe：请先运行 native/vlc-win/build.ps1 构建并放入 resources/vlcplayer/',
     };
   }
 
