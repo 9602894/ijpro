@@ -452,6 +452,8 @@ typedef struct Player {
 #ifdef _WIN32
     HWND parent_hwnd; /* host window (--wid), NULL in standalone mode */
     HWND child_hwnd;  /* our WS_CHILD surface inside the host window */
+    int has_rect;     /* embedded in main window at rect (above Chromium) */
+    volatile int rect_x, rect_y, rect_w, rect_h;
 #endif
     SDL_Renderer *renderer;
     SDL_Texture *texture;
@@ -782,6 +784,14 @@ static void handle_command(Player *p, const char *line)
         char fit[16] = {0};
         if (json_get_string(line, "value", fit, sizeof(fit)))
             ijkmp_set_option(p, "fit", fit);
+    } else if (strcmp(cmd, "rect") == 0) {
+        double x, y, w, h;
+        if (json_get_double(line, "x", &x) && json_get_double(line, "y", &y) &&
+            json_get_double(line, "w", &w) && json_get_double(line, "h", &h)) {
+            p->rect_x = (int)x; p->rect_y = (int)y;
+            p->rect_w = (int)w; p->rect_h = (int)h;
+            p->has_rect = 1;
+        }
     } else if (strcmp(cmd, "quit") == 0) {
         p->quit = 1;
     } else {
@@ -2031,13 +2041,26 @@ static int run_main_loop(Player *p)
 
 #ifdef _WIN32
         if (p->child_hwnd && p->parent_hwnd) {
-            RECT rc, cc;
-            GetClientRect(p->parent_hwnd, &rc);
-            GetClientRect(p->child_hwnd, &cc);
-            if (rc.right != cc.right || rc.bottom != cc.bottom)
-                SetWindowPos(p->child_hwnd, HWND_BOTTOM, 0, 0,
-                             rc.right - rc.left, rc.bottom - rc.top,
-                             SWP_NOACTIVATE);
+            if (p->has_rect) {
+                RECT cc;
+                GetClientRect(p->child_hwnd, &cc);
+                POINT pt = {0, 0};
+                ClientToScreen(p->child_hwnd, &pt);
+                ScreenToClient(p->parent_hwnd, &pt);
+                if (pt.x != p->rect_x || pt.y != p->rect_y ||
+                    cc.right != p->rect_w || cc.bottom != p->rect_h)
+                    SetWindowPos(p->child_hwnd, HWND_TOP,
+                                 p->rect_x, p->rect_y, p->rect_w, p->rect_h,
+                                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            } else {
+                RECT rc, cc;
+                GetClientRect(p->parent_hwnd, &rc);
+                GetClientRect(p->child_hwnd, &cc);
+                if (rc.right != cc.right || rc.bottom != cc.bottom)
+                    SetWindowPos(p->child_hwnd, HWND_BOTTOM, 0, 0,
+                                 rc.right - rc.left, rc.bottom - rc.top,
+                                 SWP_NOACTIVATE);
+            }
         }
 #endif
         Session *s = p->session;
@@ -2146,7 +2169,13 @@ int main(int argc, char **argv)
             p->volume = v < 0 ? 0 : (v > 100 ? 1 : v / 100.0);
         } else if (strncmp(a, "--user-agent=", 13) == 0)
             snprintf(p->user_agent, sizeof(p->user_agent), "%s", a + 13);
-        else if (strncmp(a, "--fit=", 6) == 0)
+        else if (strncmp(a, "--rect=", 7) == 0) {
+            int x, y, w, h;
+            if (sscanf(a + 7, "%d,%d,%d,%d", &x, &y, &w, &h) == 4) {
+                p->rect_x = x; p->rect_y = y; p->rect_w = w; p->rect_h = h;
+                p->has_rect = 1;
+            }
+        } else if (strncmp(a, "--fit=", 6) == 0)
             snprintf(p->fit, sizeof(p->fit), "%s", a + 6);
         else if (strncmp(a, "--referer=", 10) == 0)
             snprintf(p->referer, sizeof(p->referer), "%s", a + 10);
@@ -2180,18 +2209,24 @@ int main(int argc, char **argv)
         wc.lpszClassName = "WinBoxIjkSurface";
         wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
         RegisterClassA(&wc);
+        int cx = p->has_rect ? p->rect_x : 0;
+        int cy = p->has_rect ? p->rect_y : 0;
+        int cw = p->has_rect ? p->rect_w : (int)(rc.right - rc.left);
+        int ch = p->has_rect ? p->rect_h : (int)(rc.bottom - rc.top);
         p->child_hwnd = CreateWindowExA(
             0, wc.lpszClassName, NULL,
             WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
-            0, 0, rc.right - rc.left, rc.bottom - rc.top,
+            cx, cy, cw, ch,
             p->parent_hwnd, NULL, wc.hInstance, NULL);
         if (!p->child_hwnd) {
             LOGE("CreateWindowEx child surface failed: %lu", GetLastError());
             return 1;
         }
-        /* Bottom of the z-order so the host's HTML overlay stays on top. */
-        SetWindowPos(p->child_hwnd, HWND_BOTTOM, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        /* Rect mode (main window, opaque): above Chromium, covering only
+         * the video area. Full mode (transparent player window): bottom,
+         * below Chromium's transparent surface. */
+        SetWindowPos(p->child_hwnd, p->has_rect ? HWND_TOP : HWND_BOTTOM,
+                     0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         p->window = SDL_CreateWindowFrom((void *)p->child_hwnd);
         if (!p->window) {
             LOGE("SDL_CreateWindowFrom(child) failed: %s", SDL_GetError());
@@ -2204,8 +2239,8 @@ int main(int argc, char **argv)
         SetWindowLongPtrA(p->child_hwnd, GWL_STYLE,
                           (style & ~(LONG_PTR)WS_POPUP) | WS_CHILD | WS_VISIBLE);
         SetParent(p->child_hwnd, p->parent_hwnd);
-        SetWindowPos(p->child_hwnd, HWND_BOTTOM, 0, 0,
-                     rc.right - rc.left, rc.bottom - rc.top,
+        SetWindowPos(p->child_hwnd, p->has_rect ? HWND_TOP : HWND_BOTTOM,
+                     cx, cy, cw, ch,
                      SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
         LOGI("embedded as child window %dx%d", (int)(rc.right - rc.left),
              (int)(rc.bottom - rc.top));
@@ -2228,12 +2263,14 @@ int main(int argc, char **argv)
          * swapchain on a child of a layered window frequently presents
          * invisibly (picture only flashes during channel switches).
          * OpenGL and software renderers composite reliably there. */
-        const char *prefer[] = {"opengl", "software", "direct3d11", "direct3d"};
+        const char *prefer[] = {"direct3d11", "opengl", "software", "direct3d"};
+        const char *prefer_transparent[] = {"opengl", "software", "direct3d11", "direct3d"};
+        const char **pref = p->has_rect ? prefer : prefer_transparent;
         for (int i = 0; i < 4 && !p->renderer; i++) {
             for (int d = 0; d < SDL_GetNumRenderDrivers(); d++) {
                 SDL_RendererInfo info;
                 if (SDL_GetRenderDriverInfo(d, &info) == 0 &&
-                    strcmp(info.name, prefer[i]) == 0) {
+                    strcmp(info.name, pref[i]) == 0) {
                     p->renderer = SDL_CreateRenderer(p->window, d,
                                                      SDL_RENDERER_PRESENTVSYNC);
                     if (p->renderer)

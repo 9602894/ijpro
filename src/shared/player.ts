@@ -104,6 +104,8 @@ export interface MpvStartOptions {
   rate?: number;
   /** 初始画面比例（PlayerFit；缺省 contain） */
   fit?: string;
+  /** IJK 内嵌主窗口时的画面矩形（物理像素，相对窗口客户区）；缺省=独立播放器窗口全屏嵌入 */
+  rect?: { x: number; y: number; w: number; h: number };
 }
 
 /** 渲染层 → 主进程：内核控制命令（主进程翻译成 mpv 命令） */
@@ -117,7 +119,8 @@ export type MpvCommand =
   | { type: 'sub-add'; text: string; fileName?: string } // SRT 文本（主进程落临时文件后 sub-add）
   | { type: 'sub-clear' }
   | { type: 'sub-font'; value: number } // CSS px（主进程换算 mpv 字号）
-  | { type: 'sub-pos'; value: number }; // 0..100（距顶部百分比）
+  | { type: 'sub-pos'; value: number } // 0..100（距顶部百分比）
+  | { type: 'rect'; value: { x: number; y: number; w: number; h: number } }; // IJK 内嵌矩形跟随
 
 /** mpv 内核状态（主进程节流推送，渲染层据此驱动进度条/弹幕/跳过片头片尾） */
 export interface MpvKernelState {

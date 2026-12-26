@@ -1190,6 +1190,61 @@ function bufferSnapshot(v: HTMLVideoElement): Array<{ start: number; end: number
 // ============================================================================
 // ===== LiveVideoPlayer =====
 // ============================================================================
+
+// ★ IJK 内嵌播放：原生子窗口盖在主窗口直播区矩形上（不弹独立窗口）。
+// 矩形随布局/窗口缩放同步给内核；状态事件驱动缓冲/错误提示。
+function IjkEmbeddedPlayer({ url }: { url: string }) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const [msg, setMsg] = useState('IJK 内核加载中…');
+  useEffect(() => {
+    let alive = true;
+    const measure = () => {
+      const el = hostRef.current;
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      return {
+        x: Math.round(r.left * dpr), y: Math.round(r.top * dpr),
+        w: Math.max(2, Math.round(r.width * dpr)), h: Math.max(2, Math.round(r.height * dpr)),
+      };
+    };
+    const rect = measure();
+    setMsg('IJK 内核加载中…');
+    void client.ijkStart({ url, live: true, volume: 1, fit: 'contain', rect: rect || undefined })
+      .catch((e) => { if (alive) setMsg(`IJK 启动失败：${e instanceof Error ? e.message : String(e)}`); });
+    const off = client.ijkOnState((ev) => {
+      if (!alive) return;
+      const st = ev.state;
+      if (st.error) setMsg(`播放失败：${st.error}（可换线路或切回内置内核）`);
+      else if (st.playbackStarted && !st.buffering) setMsg('');
+      else if (st.buffering) setMsg('缓存中…');
+    });
+    const sendRect = () => {
+      const r = measure();
+      if (r) void client.ijkCmd({ type: 'rect', value: r }).catch(() => undefined);
+    };
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sendRect) : null;
+    if (ro && hostRef.current) ro.observe(hostRef.current);
+    window.addEventListener('resize', sendRect);
+    const timer = window.setInterval(sendRect, 1000);
+    return () => {
+      alive = false;
+      if (typeof off === 'function') off();
+      if (ro) ro.disconnect();
+      window.removeEventListener('resize', sendRect);
+      window.clearInterval(timer);
+      void client.ijkStop().catch(() => undefined);
+    };
+  }, [url]);
+  return (
+    <div ref={hostRef} style={{ width: '100%', height: '100%', background: '#000', position: 'relative' }}>
+      {msg ? (
+        <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#ccc', pointerEvents: 'none' }}>{msg}</div>
+      ) : null}
+    </div>
+  );
+}
+
 function LiveVideoPlayer({
   url, onVideoError, onModeDetected, onBadSegment,
 }: {
@@ -1256,7 +1311,7 @@ export default function LivePage() {
   kernelRef.current = effectiveKernel;
   // 离开直播页 → 关播放器窗口停掉 ijk（避免切到别的页面还在出声）
   useEffect(() => () => {
-    if (kernelRef.current === 'ijk') void client.playerClose().catch(() => undefined);
+    if (kernelRef.current === 'ijk') void client.ijkStop().catch(() => undefined);
   }, []);
   const playStateRef = useRef({ liveIdx, groupName, channelName, lineIdx, playUrl });
   useEffect(() => { playStateRef.current = { liveIdx, groupName, channelName, lineIdx, playUrl }; }, [liveIdx, groupName, channelName, lineIdx, playUrl]);
@@ -1365,31 +1420,11 @@ export default function LivePage() {
   const curChannel = curGroup?.channels.find((c) => c.name === channelName);
   const curEpg = curChannel ? (epg[curChannel['tvg-id']] || epg[curChannel['tvg-name']] || epg[curChannel.name]) : undefined;
   const lines = curChannel ? curChannel.urls.map((u, i) => splitLine(u, i + 1)) : [];
-  // ★ IJK 内核：频道/线路变化 → 把当前频道（线路=集数）推给独立播放器窗口，
-  //   窗口内强制 ijkplayer-win；主窗口这里只留占位区。
-  const openLiveInPlayerWindow = useCallback(() => {
-    if (!playUrl || !curChannel) return;
-    const eps = curChannel.urls.map((u, i) => { const l = splitLine(u, i + 1); return { name: l.name, url: l.url }; });
-    void client.playerOpen({
-      key: 'live',
-      flag: groupName,
-      episodes: eps,
-      epIndex: lineIdx,
-      title: channelName,
-      lastUrl: playUrl,
-      lastName: channelName,
-      live: true,
-    }).catch((e) => setReconnectMsg(`打开播放器窗口失败：${e instanceof Error ? e.message : String(e)}`));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playUrl, channelName, lineIdx, groupName, curChannel]);
-  useEffect(() => {
-    if (effectiveKernel !== 'ijk') return;
-    openLiveInPlayerWindow();
-  }, [effectiveKernel, openLiveInPlayerWindow]);
+  // IJK 内嵌在主窗口直播区播放（IjkEmbeddedPlayer），不再弹独立窗口。
   const switchLiveKernel = (k: 'ijk' | 'html5') => {
     setLiveKernel(k);
     try { localStorage.setItem('winbox-live-kernel', k); } catch { /* ignore */ }
-    if (k === 'html5') void client.playerClose().catch(() => undefined);
+    if (k === 'html5') void client.ijkStop().catch(() => undefined);
   };
   async function refreshEpg(index: number, gs: LiveGroup[], currentChannelName: string) {
     if (!currentChannelName) { setEpg({}); setEpgStatus('empty'); return; }
@@ -1482,14 +1517,7 @@ export default function LivePage() {
                   {liveKernel === 'ijk' && ijkAvailable === null ? (
                     <div className="empty" style={{ width: '100%', height: '100%' }}>正在检测 IJK 内核…</div>
                   ) : effectiveKernel === 'ijk' ? (
-                    <div className="empty" style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', gap: 12, alignItems: 'center', justifyContent: 'center' }}>
-                      <div>「{channelName}」正在播放器窗口播放（IJK 内核）</div>
-                      <div style={{ display: 'flex', gap: 8 }}>
-                        <button type="button" onClick={openLiveInPlayerWindow}>打开 / 聚焦播放器窗口</button>
-                        <button type="button" onClick={() => switchLiveKernel('html5')}>切回内置内核</button>
-                      </div>
-                      <div className="muted" style={{ fontSize: 12 }}>在上方切换频道/线路，播放器窗口会同步跟随</div>
-                    </div>
+                    <IjkEmbeddedPlayer url={playUrl} />
                   ) : playbackUrl ? (
                     <LiveVideoPlayer url={playbackUrl} onVideoError={handleVideoError} onBadSegment={handleBadSegment} onModeDetected={(mode, reason) => { setPlayMode(mode); setPlayModeReason(reason); }} />
                   ) : (<div className="empty" style={{ width: '100%', height: '100%' }}>加载中…</div>)}

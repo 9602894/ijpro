@@ -96,6 +96,7 @@ export class IjkController {
     const volume = Math.max(0, Math.min(1, opts.volume ?? 1));
     const args = [`--wid=${hwnd}`, `--pipe=${pipe}`, `--volume=${Math.round(volume * 100)}`];
     if (opts.fit) args.push(`--fit=${opts.fit}`);
+    if (opts.rect) args.push(`--rect=${Math.round(opts.rect.x)},${Math.round(opts.rect.y)},${Math.round(opts.rect.w)},${Math.round(opts.rect.h)}`);
     this.log.i(`ijk: 启动（session=${session}，${st.note}）→ ${url.slice(0, 120)}`);
     const proc = spawn(st.path, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     this.proc = proc;
@@ -142,6 +143,7 @@ export class IjkController {
       case 'pause': return this.send({ cmd: 'pause' });
       case 'volume': return this.send({ cmd: 'volume', value: Math.max(0, Math.min(1, Number(cmd.value) || 0)) });
       case 'fit': return this.send({ cmd: 'fit', value: String(cmd.value || 'contain') });
+      case 'rect': return this.send({ cmd: 'rect', x: cmd.value.x, y: cmd.value.y, w: cmd.value.w, h: cmd.value.h });
       // 直播无 seek/倍速/外挂字幕：忽略（返回 true 避免上层误报）
       case 'seek':
       case 'rate':
